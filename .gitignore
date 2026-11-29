@@ -9,3 +9,8 @@ research/screens/
 .claude/
 node_modules/
 *.bak
+# third-party product screenshots from the kitchen research (kept local only)
+research/kitchen/*/
+# local test pages
+_t_*.html
+research/stitch/*-design.png
