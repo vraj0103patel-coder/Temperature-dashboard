@@ -239,6 +239,8 @@ input:focus, select:focus { border-color: var(--accent); outline: none; box-shad
 .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
 .chart-box { position: relative; height: 260px; margin: 8px 12px 4px; }
 .chart-box.sm { height: 190px; }
+.chart-box canvas { cursor: crosshair; }
+.zoom-reset { position: absolute; top: 4px; right: 8px; z-index: 2; box-shadow: var(--shadow); }
 .empty-chart { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; color: var(--text-tertiary); font-size: 13px; text-align: center; padding: 12px; }
 .stat-foot { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); border-top: 1px solid var(--border); margin-top: 6px; }
 .stat-foot div { padding: 10px 12px; text-align: center; min-width: 0; }

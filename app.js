@@ -289,6 +289,16 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
       plugins: {
         legend: { display: false },
         thresholds: { lines: thresholds },
+        zoom: compact ? false : {
+          // drag a box with the mouse to zoom into that area; pinch on touch screens
+          zoom: {
+            drag: { enabled: true, threshold: 8, backgroundColor: 'rgba(37,125,224,0.12)', borderColor: css('--accent'), borderWidth: 1 },
+            pinch: { enabled: true },
+            mode: 'xy',
+            onZoomComplete: ({ chart }) => zoomUi(chart),
+          },
+          pan: { enabled: true, mode: 'xy', modifierKey: 'shift', onPanComplete: ({ chart }) => zoomUi(chart) },
+        },
         tooltip: {
           backgroundColor: surf, titleColor: css('--text-primary'), bodyColor: css('--text-primary'),
           borderColor: css('--border'), borderWidth: 1, padding: 10, boxPadding: 4, usePointStyle: true,
@@ -302,7 +312,7 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
         x: {
           type: 'linear', display: !compact, min: xmin, max: xmax,
           grid: { display: false }, border: { display: false },
-          ticks: { color: tc, maxTicksLimit: 6, maxRotation: 0, callback: v => tickLabel(v, spanH), font: { size: 11 } },
+          ticks: { color: tc, maxTicksLimit: 6, maxRotation: 0, font: { size: 11 }, callback(v) { const s = (this.max - this.min) / 3600e3; return tickLabel(v, isFinite(s) && s > 0 ? s : spanH); } },
         },
         y: {
           display: !compact, grace: '8%',
@@ -313,9 +323,27 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
     },
     plugins: [crosshairPlugin, thresholdPlugin],
   });
+  if (!compact) {
+    canvas.title = 'Drag to zoom · Shift+drag to pan · Double-click to reset';
+    canvas.addEventListener('dblclick', () => { ch.resetZoom(); zoomUi(ch); });
+  }
   S.charts.push(ch);
   return ch;
 }
+/** Shows a "Reset zoom" button on a chart while it is zoomed. */
+function zoomUi(chart) {
+  const box = chart.canvas.parentElement;
+  let btn = box.querySelector('.zoom-reset');
+  const zoomed = chart.isZoomedOrPanned && chart.isZoomedOrPanned();
+  if (zoomed && !btn) {
+    btn = document.createElement('button');
+    btn.className = 'btn sm zoom-reset';
+    btn.textContent = 'Reset zoom';
+    btn.onclick = () => { chart.resetZoom(); zoomUi(chart); };
+    box.appendChild(btn);
+  } else if (!zoomed && btn) btn.remove();
+}
+const anyZoomed = () => S.charts.some(c => c.isZoomedOrPanned && c.isZoomedOrPanned());
 function destroyCharts() { S.charts.forEach(c => c.destroy()); S.charts = []; }
 /** Points for one field; inserts a null where the device stopped reporting so lines don't bridge the gap. */
 function seriesOf(rows, key) {
@@ -946,7 +974,8 @@ async function refreshNow(manual = false) {
   btn.classList.remove('spin');
   const busy = document.activeElement && $('#view').contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   const page = parseRoute().page;
-  if (manual || firstLoad || (!busy && page !== 'export')) await render({ soft: true });
+  // don't redraw (and lose the user's zoom) while a chart is zoomed in
+  if (manual || firstLoad || (!busy && page !== 'export' && !anyZoomed())) await render({ soft: true });
   else renderNav(parseRoute());
   timer = setTimeout(() => refreshNow(false), REFRESH_MS);
 }
