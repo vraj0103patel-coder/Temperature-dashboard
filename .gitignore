@@ -1,0 +1,11 @@
+# old Vercel serverless version (not used on GitHub Pages)
+api/
+.vercel/
+.vercelignore
+# third-party screenshots used for research only
+research/screens/
+# local Claude / MCP config (may reference tokens)
+.mcp.json
+.claude/
+node_modules/
+*.bak

@@ -1,0 +1,969 @@
+/* Vessel Monitor — ThingSpeak dashboard
+ * All data comes from ThingSpeak via /api/* (server-side proxy keeps Read API keys private).
+ * Device names and field names are shown exactly as they are configured in ThingSpeak.
+ */
+'use strict';
+
+/* ================= constants ================= */
+const REFRESH_MS = 30000;
+const PAGE_SIZE = 50;
+const RANGES = [
+  { k: '1h', label: '1H', h: 1 },
+  { k: '6h', label: '6H', h: 6 },
+  { k: '24h', label: '24H', h: 24 },
+  { k: '7d', label: '7D', h: 168 },
+  { k: '30d', label: '30D', h: 720 },
+  { k: 'custom', label: 'Custom' },
+];
+const AGG_OPTIONS = [
+  ['', 'Raw (every reading)'], ['10', '10 minutes'], ['15', '15 minutes'], ['30', '30 minutes'],
+  ['60', '1 hour'], ['240', '4 hours'], ['720', '12 hours'], ['1440', '1 day'],
+];
+// Categorical palette (validated order) — light / dark steps
+const PAL_L = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const PAL_D = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const DEFAULT_RULES = {
+  staleMin: 5,
+  offlineMin: 60,
+  fields: { 'Battery (%)': { min: 20, max: null }, 'RSSI (dBm)': { min: -90, max: null } },
+};
+
+/* ================= state ================= */
+const S = {
+  devices: [],
+  loaded: false,
+  loadError: null,
+  range: lsGet('vm.range', '24h'),
+  custom: lsGet('vm.custom', null),
+  rules: lsGet('vm.rules', null) || structuredClone(DEFAULT_RULES),
+  charts: [],
+  cache: new Map(),
+  tablePage: 0,
+  compareField: lsGet('vm.compareField', null),
+  lastCheck: null,
+};
+
+/* ================= utils ================= */
+function lsGet(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = v => (v == null || v === '' || isNaN(Number(v))) ? null : Number(v);
+const isDark = () => {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+};
+const palette = i => (isDark() ? PAL_D : PAL_L)[i % 8];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const tsUtc = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+function unitOf(name) {
+  const m = String(name).match(/\(([^)]+)\)\s*$/);
+  if (m) return m[1];
+  if (/temp/i.test(name)) return '°C';
+  return '';
+}
+function decimalsOf(unit) {
+  if (unit === '%' || unit === 'dBm') return 0;
+  if (unit === 'V') return 2;
+  if (unit === '°C') return 2;
+  return 2;
+}
+function fmt(v, d = 2) {
+  if (v == null || isNaN(v)) return '—';
+  return Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function fmtVal(v, f) { return v == null ? '—' : `${fmt(v, f.dec)}${f.unit ? `<small>${esc(f.unit)}</small>` : ''}`; }
+function fmtValText(v, f) { return v == null ? '—' : `${fmt(v, f.dec)}${f.unit ? (f.unit === '%' ? '%' : ' ' + f.unit) : ''}`; }
+function ago(ts) {
+  if (!ts) return 'never';
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60); if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60); if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+const fmtTime = ms => new Date(ms).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const fmtShort = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function fmtTz(ms, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(ms).map(x => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+function slug(s) { return String(s).replace(/[^\w\-]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, ''); }
+
+const ICON = {
+  grid: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  download: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chip: '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  ext: '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3 2 20h20L12 3zM12 10v4M12 17h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  crit: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v6M12 16.5h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M5 12.5 10 17l9-10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  wave: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 12h4l2-6 4 12 2-6h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  table: '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 10h18M9 10v10" stroke="currentColor" stroke-width="2"/></svg>',
+};
+
+/* ================= data ================= */
+function normDevice(d) {
+  if (d.error || !d.channel) return { id: String(d.id), name: `Channel ${d.id}`, error: d.error || 'Unavailable', fields: [], last: null, lastTs: null };
+  const ch = d.channel;
+  const fields = [];
+  for (let n = 1; n <= 8; n++) {
+    const name = ch['field' + n];
+    if (name) { const unit = unitOf(name); fields.push({ n, key: 'field' + n, name, unit, dec: decimalsOf(unit) }); }
+  }
+  fields.forEach((f, i) => { f.ci = i; });
+  const last = d.feeds.length ? d.feeds[d.feeds.length - 1] : null;
+  return {
+    id: String(ch.id), name: ch.name || `Channel ${ch.id}`, description: ch.description || '',
+    fields, last, lastTs: last ? Date.parse(last.created_at) : null,
+    lastEntryId: ch.last_entry_id, created: ch.created_at,
+  };
+}
+/* ThingSpeak is called directly from the browser (ThingSpeak allows CORS). Channels come from config.js. */
+const TS_API = 'https://api.thingspeak.com';
+const CHANNELS = ((window.VM_CONFIG && window.VM_CONFIG.channels) || []).map(c => ({ id: String(c.id), key: c.key || '' }));
+const chanKey = id => (CHANNELS.find(c => c.id === String(id)) || {}).key || '';
+function tsUrl(id, path, params = {}) {
+  const u = new URL(`${TS_API}/channels/${encodeURIComponent(id)}/${path}`);
+  const k = chanKey(id); if (k) u.searchParams.set('api_key', k);
+  for (const [n, v] of Object.entries(params)) if (v != null && v !== '') u.searchParams.set(n, v);
+  return u.toString();
+}
+async function tsGet(id, path, params) {
+  const r = await fetch(tsUrl(id, path, params), { cache: 'no-store' });
+  if (!r.ok) throw new Error(`ThingSpeak returned HTTP ${r.status}`);
+  const j = await r.json();
+  if (j === -1) throw new Error('Channel not accessible (check the Read API key in config.js)');
+  return j;
+}
+async function loadDevices() {
+  if (!CHANNELS.length) throw new Error('No channels configured in config.js');
+  const list = await Promise.all(CHANNELS.map(c =>
+    tsGet(c.id, 'feeds.json', { results: 2 })
+      .then(j => ({ id: c.id, channel: j.channel, feeds: j.feeds || [] }))
+      .catch(e => ({ id: c.id, error: e.message }))));
+  if (list.every(d => d.error)) throw new Error(list[0].error);
+  S.devices = list.map(normDevice);
+  S.loaded = true; S.loadError = null; S.lastCheck = Date.now();
+}
+const deviceById = id => S.devices.find(d => d.id === String(id));
+
+/** Fetch feeds for [start,end] (ms). Pages back through ThingSpeak's 8000-row limit for raw data. */
+async function fetchFeeds(id, start, end, agg = '', method = 'average') {
+  const key = [id, start, end, agg, method].join('|');
+  const hit = S.cache.get(key);
+  if (hit && Date.now() - hit.t < 25000) return hit.v;
+  let feeds = [];
+  let curEnd = end;
+  for (let page = 0; page < 30; page++) {
+    const p = { start: tsUtc(start), end: tsUtc(curEnd) };
+    if (agg) p[method] = agg; else p.results = 8000;
+    const j = await tsGet(id, 'feeds.json', p);
+    const f = j.feeds || [];
+    feeds = f.concat(feeds);
+    if (agg || f.length < 8000) break;
+    curEnd = Date.parse(f[0].created_at) - 1000;
+    if (curEnd <= start) break;
+  }
+  const v = feeds.map(r => ({ ...r, t: Date.parse(r.created_at) }));
+  S.cache.set(key, { t: Date.now(), v });
+  return v;
+}
+function autoAgg(spanMs) {
+  const h = spanMs / 3600e3;
+  if (h <= 36) return '';
+  if (h <= 240) return '30';
+  if (h <= 1100) return '240';
+  return '1440';
+}
+function aggLabel(a) { const o = AGG_OPTIONS.find(x => x[0] === a); return a ? `${o ? o[1] : a + ' min'} averages` : 'raw readings'; }
+
+/** Window for charts: presets end at the device's latest reading (so offline devices still show their last data). */
+function windowFor(anchorTs) {
+  if (S.range === 'custom' && S.custom) return { start: S.custom.start, end: S.custom.end, custom: true };
+  const r = RANGES.find(x => x.k === S.range && x.h) || RANGES[2];
+  const end = anchorTs || Date.now();
+  return { start: end - r.h * 3600e3, end };
+}
+function rangeText(w) {
+  const r = RANGES.find(x => x.k === S.range);
+  if (w.custom) return `${fmtShort(w.start)} → ${fmtShort(w.end)}`;
+  const near = Math.abs(Date.now() - w.end) < 5 * 60e3;
+  return `Last ${r.label.toLowerCase()}${near ? '' : ` up to last reading (${fmtShort(w.end)})`}`;
+}
+
+/* ================= status & alerts ================= */
+function statusOf(d) {
+  if (d.error) return { k: 'off', label: 'Error' };
+  if (!d.lastTs) return { k: 'off', label: 'No data' };
+  const m = (Date.now() - d.lastTs) / 60000;
+  if (m <= S.rules.staleMin) return { k: 'live', label: 'Online' };
+  if (m <= S.rules.offlineMin) return { k: 'stale', label: 'Delayed' };
+  return { k: 'off', label: 'Offline' };
+}
+function pill(st) { return `<span class="pill ${st.k}"><span class="dot"></span>${esc(st.label)}</span>`; }
+function ruleFor(f) { return S.rules.fields[f.name] || null; }
+function breach(f, v) {
+  const r = ruleFor(f); if (!r || v == null) return null;
+  if (r.min != null && r.min !== '' && v < Number(r.min)) return { dir: 'below', lim: Number(r.min) };
+  if (r.max != null && r.max !== '' && v > Number(r.max)) return { dir: 'above', lim: Number(r.max) };
+  return null;
+}
+function activeAlerts() {
+  const out = [];
+  for (const d of S.devices) {
+    const st = statusOf(d);
+    if (d.error) out.push({ sev: 'crit', d, title: `${d.name}: cannot read channel`, desc: d.error, ts: Date.now() });
+    else if (st.k === 'off') out.push({ sev: 'crit', d, title: `${d.name} is offline`, desc: d.lastTs ? `No reading for ${ago(d.lastTs).replace(' ago', '')} (limit ${S.rules.offlineMin} min).` : 'Channel has no readings yet.', ts: d.lastTs });
+    else if (st.k === 'stale') out.push({ sev: 'warn', d, title: `${d.name} is delayed`, desc: `Last reading ${ago(d.lastTs)} (expected within ${S.rules.staleMin} min).`, ts: d.lastTs });
+    if (!d.last) continue;
+    for (const f of d.fields) {
+      const v = num(d.last[f.key]); const b = breach(f, v);
+      if (b) out.push({ sev: 'warn', d, f, title: `${d.name} · ${f.name} ${b.dir} limit`, desc: `Current ${fmtValText(v, f)} — limit ${b.dir === 'below' ? 'min' : 'max'} ${fmtValText(b.lim, f)}.`, ts: d.lastTs });
+    }
+  }
+  return out.sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'crit' ? -1 : 1));
+}
+
+/* ================= charts ================= */
+const crosshairPlugin = {
+  id: 'crosshair',
+  afterDatasetsDraw(chart) {
+    const a = chart.tooltip?.getActiveElements?.();
+    if (!a || !a.length) return;
+    const x = a[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
+    ctx.save(); ctx.strokeStyle = css('--text-tertiary'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke(); ctx.restore();
+  },
+};
+const thresholdPlugin = {
+  id: 'thresholds',
+  afterDraw(chart, _a, opts) {
+    const lines = opts?.lines || [];
+    if (!lines.length) return;
+    const { ctx, chartArea: { left, right }, scales: { y } } = chart;
+    ctx.save();
+    for (const l of lines) {
+      const py = y.getPixelForValue(l.y);
+      if (py < chart.chartArea.top - 1 || py > chart.chartArea.bottom + 1) continue;
+      ctx.strokeStyle = css('--warn'); ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
+      ctx.setLineDash([]); ctx.fillStyle = css('--warn'); ctx.font = '600 10.5px Inter, sans-serif';
+      ctx.textAlign = 'right'; ctx.fillText(l.label, right - 4, py - 4);
+    }
+    ctx.restore();
+  },
+};
+function tickLabel(ms, spanH) {
+  const d = new Date(ms);
+  if (spanH > 30) return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + (spanH <= 200 ? ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+/**
+ * series: [{label, color, data:[{x,y}]}]
+ */
+function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = false, thresholds = [], xmin, xmax }) {
+  const tc = css('--text-secondary'), grid = css('--grid'), surf = css('--surface-1');
+  const ch = new Chart(canvas, {
+    type: 'line',
+    data: {
+      datasets: series.map(s => ({
+        label: s.label, data: s.data, borderColor: s.color, backgroundColor: s.color,
+        borderWidth: compact ? 1.5 : 2, pointRadius: 0, pointHoverRadius: compact ? 3 : 5,
+        pointHoverBackgroundColor: s.color, pointHoverBorderColor: surf, pointHoverBorderWidth: 2,
+        tension: 0.25, spanGaps: false,
+      })),
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
+      interaction: { mode: 'index', intersect: false },
+      layout: { padding: compact ? 2 : { top: 6, right: 6 } },
+      plugins: {
+        legend: { display: false },
+        thresholds: { lines: thresholds },
+        tooltip: {
+          backgroundColor: surf, titleColor: css('--text-primary'), bodyColor: css('--text-primary'),
+          borderColor: css('--border'), borderWidth: 1, padding: 10, boxPadding: 4, usePointStyle: true,
+          callbacks: {
+            title: items => items.length ? fmtTime(items[0].parsed.x) : '',
+            label: it => ` ${it.dataset.label}: ${fmt(it.parsed.y, dec)}${unit ? (unit === '%' ? '%' : ' ' + unit) : ''}`,
+          },
+        },
+      },
+      scales: {
+        x: {
+          type: 'linear', display: !compact, min: xmin, max: xmax,
+          grid: { display: false }, border: { display: false },
+          ticks: { color: tc, maxTicksLimit: 6, maxRotation: 0, callback: v => tickLabel(v, spanH), font: { size: 11 } },
+        },
+        y: {
+          display: !compact, grace: '8%',
+          grid: { color: grid, drawTicks: false }, border: { display: false },
+          ticks: { color: tc, padding: 6, maxTicksLimit: 6, font: { size: 11 }, callback: v => `${Number(v).toLocaleString(undefined, { maximumFractionDigits: dec })}${unit === '°C' ? '°' : ''}` },
+        },
+      },
+    },
+    plugins: [crosshairPlugin, thresholdPlugin],
+  });
+  S.charts.push(ch);
+  return ch;
+}
+function destroyCharts() { S.charts.forEach(c => c.destroy()); S.charts = []; }
+/** Points for one field; inserts a null where the device stopped reporting so lines don't bridge the gap. */
+function seriesOf(rows, key) {
+  const pts = rows.filter(r => num(r[key]) != null).map(r => ({ x: r.t, y: num(r[key]) }));
+  if (pts.length < 3) return pts;
+  const gaps = []; for (let i = 1; i < pts.length; i++) gaps.push(pts[i].x - pts[i - 1].x);
+  const med = gaps.slice().sort((a, b) => a - b)[gaps.length >> 1];
+  const limit = Math.max(med * 6, 10 * 60e3);
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].x - pts[i - 1].x > limit) out.push({ x: pts[i - 1].x + 1, y: null });
+    out.push(pts[i]);
+  }
+  return out;
+}
+const unitTag = f => f.unit && !f.name.includes(`(${f.unit})`) ? ` <span class="faint">(${esc(f.unit)})</span>` : '';
+const realPts = pts => pts.filter(p => p.y != null);
+function statsOf(points) {
+  if (!points.length) return null;
+  let min = points[0], max = points[0], sum = 0;
+  for (const p of points) { if (p.y < min.y) min = p; if (p.y > max.y) max = p; sum += p.y; }
+  return { min, max, avg: sum / points.length, first: points[0], last: points[points.length - 1], n: points.length };
+}
+function thresholdLines(f) {
+  const r = ruleFor(f); const out = [];
+  if (r?.min != null && r.min !== '') out.push({ y: Number(r.min), label: `Min ${r.min}` });
+  if (r?.max != null && r.max !== '') out.push({ y: Number(r.max), label: `Max ${r.max}` });
+  return out;
+}
+
+/* ================= CSV / downloads ================= */
+function csvCell(v) { if (v == null) return ''; const s = String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
+function toCSV(header, rows) { return '﻿' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n'); }
+function saveFile(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function buildRows(d, feeds, fields, tz) {
+  const header = ['Device', 'Channel ID', 'created_at (UTC)', `Local time (${tz})`, 'entry_id', ...fields.map(f => f.name)];
+  const rows = feeds.map(r => [d.name, d.id, new Date(r.t).toISOString(), fmtTz(r.t, tz), r.entry_id ?? '', ...fields.map(f => r[f.key] ?? '')]);
+  return { header, rows };
+}
+async function quickDownload(id, fieldKeys, w, fmtType = 'csv', label = '') {
+  const d = deviceById(id); if (!d) return;
+  const fields = fieldKeys ? d.fields.filter(f => fieldKeys.includes(f.key)) : d.fields;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  try {
+    toast('Preparing download…');
+    const feeds = await fetchFeeds(d.id, w.start, w.end, w.agg || '');
+    const base = `${slug(d.name)}_${d.id}${label ? '_' + slug(label) : ''}_${new Date(w.start).toISOString().slice(0, 10)}_to_${new Date(w.end).toISOString().slice(0, 10)}`;
+    if (fmtType === 'json') {
+      saveFile(base + '.json', JSON.stringify({ device: d.name, channel_id: d.id, fields: Object.fromEntries(fields.map(f => [f.key, f.name])), feeds: feeds.map(r => ({ created_at: r.created_at, entry_id: r.entry_id, ...Object.fromEntries(fields.map(f => [f.name, num(r[f.key])])) })) }, null, 2), 'application/json');
+    } else {
+      const { header, rows } = buildRows(d, feeds, fields, tz);
+      saveFile(base + '.csv', toCSV(header, rows), 'text/csv;charset=utf-8');
+    }
+    toast(`Downloaded ${feeds.length.toLocaleString()} rows from ${d.name}`);
+  } catch (e) { toast('Download failed: ' + e.message); }
+}
+
+/* ================= shell ================= */
+function renderNav(route) {
+  const alerts = activeAlerts();
+  const crit = alerts.filter(a => a.sev === 'crit').length;
+  const devLinks = S.devices.map(d => {
+    const st = statusOf(d);
+    const active = route.page === 'device' && route.id === d.id;
+    return `<a href="#/device/${d.id}" class="${active ? 'active' : ''}" title="${esc(d.name)} — ${st.label}"><span class="dot ${st.k}"></span><span class="grow">${esc(d.name)}</span></a>`;
+  }).join('');
+  $('#nav').innerHTML = `
+    <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
+    <a href="#/alerts" class="${route.page === 'alerts' ? 'active' : ''}">${ICON.bell}<span class="grow">Alerts</span>${alerts.length ? `<span class="badge ${crit ? '' : 'warn'}">${alerts.length}</span>` : ''}</a>
+    <a href="#/export" class="${route.page === 'export' ? 'active' : ''}">${ICON.download}<span class="grow">Export data</span></a>
+    <div class="nav-label">Devices (${S.devices.length})</div>
+    ${devLinks || '<div class="faint" style="padding:6px 10px;font-size:12.5px">Loading…</div>'}`;
+  $('#sidebarFoot').innerHTML = `Auto-refresh every 30 s<br>${S.lastCheck ? 'Checked ' + new Date(S.lastCheck).toLocaleTimeString() : ''}`;
+}
+function renderRangeSeg(route) {
+  const show = route.page === 'overview' || route.page === 'device';
+  $('#rangeSeg').style.display = show ? '' : 'none';
+  $('#rangeSeg').innerHTML = RANGES.map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
+  $('#customRange').hidden = !(show && S.range === 'custom');
+  if (S.range === 'custom') {
+    const toLocal = ms => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+    const c = S.custom || { start: Date.now() - 86400e3, end: Date.now() };
+    $('#customStart').value = toLocal(c.start); $('#customEnd').value = toLocal(c.end);
+  }
+}
+function crumbs(parts) {
+  $('#crumbs').innerHTML = parts.map((p, i) => i === parts.length - 1 ? `<span class="cur">${esc(p.t)}</span>` : `<a href="${p.h}">${esc(p.t)}</a><span class="sep">/</span>`).join('');
+}
+
+/* ================= routing ================= */
+function parseRoute() {
+  const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (p[0] === 'device' && p[1]) return { page: 'device', id: p[1], tab: p[2] || 'dashboard' };
+  if (p[0] === 'alerts' || p[0] === 'export') return { page: p[0] };
+  return { page: 'overview' };
+}
+let renderSeq = 0;
+async function render({ soft = false } = {}) {
+  const route = parseRoute();
+  const seq = ++renderSeq;
+  renderNav(route); renderRangeSeg(route);
+  const view = $('#view');
+  const scroll = window.scrollY;
+  if (!S.loaded) {
+    view.innerHTML = S.loadError ? errorBlock(S.loadError) : skeleton();
+    return;
+  }
+  try {
+    let html;
+    if (route.page === 'device') html = await deviceView(route, seq);
+    else if (route.page === 'alerts') html = alertsView();
+    else if (route.page === 'export') html = exportView();
+    else html = await overviewView(seq);
+    if (seq !== renderSeq) return; // superseded
+    destroyCharts();
+    view.innerHTML = html.html ?? html;
+    html.after?.();
+    if (soft) window.scrollTo(0, scroll);
+  } catch (e) {
+    if (seq !== renderSeq) return;
+    view.innerHTML = errorBlock(e.message);
+  }
+}
+function skeleton() {
+  return `<div class="grid kpis">${'<div class="card kpi"><div class="skeleton" style="height:14px;width:60%"></div><div class="skeleton" style="height:28px;width:40%;margin-top:10px"></div></div>'.repeat(4)}</div>
+  <div class="grid devices" style="margin-top:16px">${'<div class="card" style="height:320px;padding:16px"><div class="skeleton" style="height:100%"></div></div>'.repeat(2)}</div>`;
+}
+function errorBlock(msg) {
+  return `<div class="card"><div class="empty"><div class="big">Couldn't load data from ThingSpeak</div><div>${esc(msg)}</div><div style="margin-top:12px"><button class="btn" onclick="refreshNow()">Try again</button></div></div></div>`;
+}
+
+/* ================= views: overview ================= */
+async function overviewView(seq) {
+  crumbs([{ t: 'Overview' }]);
+  const devs = S.devices;
+  const counts = { live: 0, stale: 0, off: 0 };
+  devs.forEach(d => counts[statusOf(d).k]++);
+  const alerts = activeAlerts();
+  const newest = Math.max(0, ...devs.map(d => d.lastTs || 0));
+  const totalEntries = devs.reduce((s, d) => s + (d.lastEntryId || 0), 0);
+  const anchor = newest || Date.now();
+  const w = windowFor(anchor);
+  const agg = autoAgg(w.end - w.start);
+
+  // fetch range data for all devices in parallel
+  const data = await Promise.all(devs.map(d => d.error ? [] : fetchFeeds(d.id, windowFor(d.lastTs).start, windowFor(d.lastTs).end, agg).catch(() => [])));
+  if (seq !== renderSeq) return '';
+  const byId = Object.fromEntries(devs.map((d, i) => [d.id, data[i]]));
+
+  // all field names across devices (verbatim), in channel order
+  const allFields = [];
+  devs.forEach(d => d.fields.forEach(f => { if (!allFields.find(x => x.name === f.name)) allFields.push(f); }));
+  if (!S.compareField || !allFields.find(f => f.name === S.compareField)) S.compareField = allFields[0]?.name || null;
+  const cmpField = allFields.find(f => f.name === S.compareField);
+
+  const banner = counts.off && newest ? `<div class="banner crit">${ICON.crit}<span class="grow"><b>${counts.off} of ${devs.length} devices offline.</b> Newest reading was ${ago(newest)} (${fmtTime(newest)}). Charts show the period up to each device's last reading.</span><a class="btn sm" href="#/alerts">View alerts</a></div>` : '';
+
+  const kpis = `
+  <div class="grid kpis">
+    <div class="card kpi"><div class="label"><span class="kpi-icon ${counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn'}">${ICON.chip}</span>Devices online</div>
+      <div class="value num">${counts.live}<small>/ ${devs.length}</small></div>
+      <div class="foot">${counts.stale} delayed · ${counts.off} offline</div></div>
+    <div class="card kpi"><div class="label"><span class="kpi-icon ${alerts.length ? (alerts.some(a => a.sev === 'crit') ? 'crit' : 'warn') : 'good'}">${ICON.bell}</span>Active alerts</div>
+      <div class="value num">${alerts.length}</div>
+      <div class="foot">${alerts.length ? `<a href="#/alerts">Review alerts →</a>` : 'All readings within limits'}</div></div>
+    <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.clock}</span>Last reading</div>
+      <div class="value num" style="font-size:20px;margin-top:10px">${newest ? ago(newest) : '—'}</div>
+      <div class="foot">${newest ? fmtTime(newest) : 'No data yet'}</div></div>
+    <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.wave}</span>Total readings</div>
+      <div class="value num">${totalEntries.toLocaleString()}</div>
+      <div class="foot">Stored in ThingSpeak across ${devs.length} channels</div></div>
+  </div>`;
+
+  const cards = devs.map(d => deviceCard(d, byId[d.id])).join('');
+
+  const cmpSelect = `<select id="cmpField" aria-label="Field to compare">${allFields.map(f => `<option ${f.name === S.compareField ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>`;
+  const compare = cmpField ? `
+  <div class="section-title"><h2>Compare devices</h2>${cmpSelect}</div>
+  <div class="card chart-card">
+    <div class="card-head"><div><h3>${esc(cmpField.name)}${unitTag(cmpField)}</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)}</div></div>
+      <div class="tools"><button class="btn sm ghost" id="cmpDl" title="Download this comparison as CSV">${ICON.download} CSV</button></div></div>
+    <div class="legend">${devs.map((d, i) => `<span><i style="background:${palette(i)}"></i>${esc(d.name)}</span>`).join('')}</div>
+    <div class="chart-box"><canvas id="cmpChart" role="img" aria-label="Comparison of ${esc(cmpField.name)} across devices"></canvas></div>
+  </div>` : '';
+
+  const table = `
+  <div class="section-title"><h2>Device list</h2><span class="faint" style="font-size:12.5px">Latest value of every field</span></div>
+  <div class="card"><div class="table-wrap"><table>
+    <thead><tr><th>Device</th><th class="l">Status</th><th class="l">Last seen</th>${allFields.map(f => `<th>${esc(f.name)}</th>`).join('')}<th></th></tr></thead>
+    <tbody>${devs.map(d => {
+      const st = statusOf(d);
+      return `<tr><td><a href="#/device/${d.id}"><b>${esc(d.name)}</b></a><div class="faint" style="font-size:11.5px">Channel ${d.id}</div></td>
+        <td class="l">${pill(st)}</td><td class="l" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ago(d.lastTs)}</td>
+        ${allFields.map(af => { const f = d.fields.find(x => x.name === af.name); const v = f && d.last ? num(d.last[f.key]) : null; const b = f && breach(f, v); return `<td>${b ? `<span class="cell-alert" title="Outside limit">${fmtValText(v, f)}</span>` : (f ? fmtValText(v, f) : '<span class="faint">n/a</span>')}</td>`; }).join('')}
+        <td><a class="btn sm" href="#/device/${d.id}">Open</a></td></tr>`;
+    }).join('')}</tbody></table></div></div>`;
+
+  const html = `
+  <div class="page-head">
+    <div><h1>Overview</h1><div class="sub"><span>${devs.length} devices</span><span>·</span><span>${esc(rangeText(w))}</span></div></div>
+    <div class="actions"><a class="btn" href="#/export">${ICON.download} Export data</a></div>
+  </div>
+  ${banner}${kpis}
+  <div class="section-title"><h2>Devices</h2></div>
+  <div class="grid devices">${cards}</div>
+  ${compare}
+  ${table}`;
+
+  return {
+    html,
+    after() {
+      devs.forEach(d => {
+        const rows = byId[d.id] || [];
+        const cv = $(`#spark-${d.id}`); if (!cv) return;
+        const tf = sparkFields(d);
+        if (!rows.length) { cv.parentElement.innerHTML = `<div class="empty-chart">No readings in this period</div>`; return; }
+        const w2 = windowFor(d.lastTs);
+        lineChart(cv, { series: tf.map(f => ({ label: f.name, color: palette(f.ci), data: seriesOf(rows, f.key) })), unit: tf[0]?.unit, dec: tf[0]?.dec, spanH: (w2.end - w2.start) / 3600e3, xmin: w2.start, xmax: w2.end });
+      });
+      if (cmpField) {
+        const series = devs.map((d, i) => { const f = d.fields.find(x => x.name === cmpField.name); return { label: d.name, color: palette(i), data: f ? seriesOf(byId[d.id] || [], f.key) : [] }; });
+        const cv = $('#cmpChart');
+        if (series.every(s => !s.data.length)) cv.parentElement.innerHTML = `<div class="empty-chart">No readings in this period</div>`;
+        else lineChart(cv, { series, unit: cmpField.unit, dec: cmpField.dec, spanH: (w.end - w.start) / 3600e3, thresholds: thresholdLines(cmpField) });
+        $('#cmpField').onchange = e => { S.compareField = e.target.value; lsSet('vm.compareField', S.compareField); render({ soft: true }); };
+        $('#cmpDl').onclick = () => {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          const rows = [];
+          devs.forEach(d => { const f = d.fields.find(x => x.name === cmpField.name); if (!f) return; (byId[d.id] || []).forEach(r => rows.push([d.name, d.id, new Date(r.t).toISOString(), fmtTz(r.t, tz), r[f.key] ?? ''])); });
+          saveFile(`compare_${slug(cmpField.name)}.csv`, toCSV(['Device', 'Channel ID', 'created_at (UTC)', `Local time (${tz})`, cmpField.name], rows), 'text/csv;charset=utf-8');
+        };
+      }
+      $$('[data-dl]').forEach(b => b.onclick = () => { const d = deviceById(b.dataset.dl); const w2 = windowFor(d.lastTs); quickDownload(d.id, null, { ...w2, agg: autoAgg(w2.end - w2.start) }); });
+    },
+  };
+}
+function sparkFields(d) {
+  // prefer the temperature fields; fall back to the first field
+  const t = d.fields.filter(f => /^temp/i.test(f.name));
+  return t.length ? t : d.fields.slice(0, 1);
+}
+function deviceCard(d, rows) {
+  const st = statusOf(d);
+  if (d.error) return `<div class="card dcard"><div class="head"><div><h3>${esc(d.name)}</h3><div class="faint" style="font-size:12px">Channel ${d.id}</div></div>${pill(st)}</div><div class="empty">${esc(d.error)}</div></div>`;
+  const tf = sparkFields(d);
+  return `
+  <article class="card dcard">
+    <div class="head">
+      <div><h3><a href="#/device/${d.id}">${esc(d.name)}</a></h3><div class="faint" style="font-size:12px">Channel ${d.id} · updated ${ago(d.lastTs)}</div></div>
+      ${pill(st)}
+    </div>
+    <div class="fields">
+      ${d.fields.map(f => { const v = d.last ? num(d.last[f.key]) : null; const b = breach(f, v); return `<div class="f ${b ? 'alert' : ''}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><div class="fname"><span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</div><div class="fval">${fmtVal(v, f)}</div></div>`; }).join('')}
+    </div>
+    <div class="spark-wrap">
+      <div class="legend" style="padding:0 0 4px">${tf.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>
+      <div class="spark"><canvas id="spark-${d.id}" role="img" aria-label="${esc(d.name)} trend"></canvas></div>
+    </div>
+    <div class="foot">
+      <span class="faint" style="font-size:12px">${rows ? rows.length.toLocaleString() : 0} points in range</span>
+      <span style="display:flex;gap:6px"><button class="btn sm" data-dl="${d.id}">${ICON.download} CSV</button><a class="btn sm primary" href="#/device/${d.id}">Open dashboard</a></span>
+    </div>
+  </article>`;
+}
+
+/* ================= views: device ================= */
+async function deviceView(route, seq) {
+  const d = deviceById(route.id);
+  if (!d) { crumbs([{ t: 'Overview', h: '#/' }, { t: 'Not found' }]); return `<div class="card"><div class="empty"><div class="big">Device not found</div><a href="#/">Back to overview</a></div></div>`; }
+  crumbs([{ t: 'Overview', h: '#/' }, { t: d.name }]);
+  const st = statusOf(d);
+  const tab = ['dashboard', 'data', 'export'].includes(route.tab) ? route.tab : 'dashboard';
+  const head = `
+  <div class="page-head">
+    <div>
+      <h1>${esc(d.name)}</h1>
+      <div class="sub">${pill(st)}<span>Channel ${d.id}</span><span>·</span><span title="${d.lastTs ? fmtTime(d.lastTs) : ''}">Last reading ${ago(d.lastTs)}</span><span>·</span><span>${(d.lastEntryId || 0).toLocaleString()} readings stored</span></div>
+      ${d.description ? `<div class="muted" style="margin-top:6px;font-size:13px">${esc(d.description)}</div>` : ''}
+    </div>
+    <div class="actions">
+      <button class="btn" id="dlCsv">${ICON.download} Download CSV</button>
+      <button class="btn" id="dlJson">${ICON.download} JSON</button>
+      <a class="btn ghost" href="https://thingspeak.mathworks.com/channels/${d.id}" target="_blank" rel="noopener">ThingSpeak ${ICON.ext}</a>
+    </div>
+  </div>
+  <nav class="tabs">
+    <a href="#/device/${d.id}" class="${tab === 'dashboard' ? 'active' : ''}">Dashboard</a>
+    <a href="#/device/${d.id}/data" class="${tab === 'data' ? 'active' : ''}">Data table</a>
+    <a href="#/device/${d.id}/export" class="${tab === 'export' ? 'active' : ''}">Export</a>
+  </nav>`;
+  if (d.error) return head + `<div class="card"><div class="empty">${esc(d.error)}</div></div>`;
+
+  const w = windowFor(d.lastTs);
+  const agg = autoAgg(w.end - w.start);
+  const wireHead = () => {
+    $('#dlCsv').onclick = () => quickDownload(d.id, null, { ...w, agg });
+    $('#dlJson').onclick = () => quickDownload(d.id, null, { ...w, agg }, 'json');
+  };
+
+  if (tab === 'export') {
+    const ex = exportView(d.id, true);
+    return { html: head + ex.html, after() { wireHead(); ex.after(); } };
+  }
+
+  const rows = await fetchFeeds(d.id, w.start, w.end, agg);
+  if (seq !== renderSeq) return '';
+  const spanH = (w.end - w.start) / 3600e3;
+
+  if (tab === 'data') return { html: head + dataTable(d, rows, w, agg), after() { wireHead(); wireTable(d, rows, w, agg); } };
+
+  // ---- dashboard tab ----
+  const staleBanner = st.k !== 'live' && d.lastTs ? `<div class="banner ${st.k === 'off' ? 'crit' : 'warn'}">${st.k === 'off' ? ICON.crit : ICON.warn}<span class="grow">${esc(d.name)} has not reported since <b>${fmtTime(d.lastTs)}</b> (${ago(d.lastTs)}). Values below are the last known readings.</span></div>` : '';
+
+  const tiles = d.fields.map(f => {
+    const v = d.last ? num(d.last[f.key]) : null;
+    const s = statsOf(realPts(seriesOf(rows, f.key)));
+    const b = breach(f, v);
+    const pos = s && s.max.y > s.min.y && v != null ? Math.max(0, Math.min(100, (v - s.min.y) / (s.max.y - s.min.y) * 100)) : 50;
+    return `
+    <div class="card tile">
+      <div class="top"><div class="name"><span class="swatch" style="background:${palette(f.ci)}"></span><span title="${esc(f.name)}">${esc(f.name)}</span></div>${b ? `<span class="pill stale" title="Limit ${b.dir === 'below' ? 'min' : 'max'} ${b.lim}">${ICON.warn}</span>` : ''}</div>
+      <div class="value" style="${b ? 'color:var(--crit)' : ''}">${fmtVal(v, f)}</div>
+      <div class="stats">${s ? `<span>Min <b>${fmt(s.min.y, f.dec)}</b></span><span>Avg <b>${fmt(s.avg, f.dec)}</b></span><span>Max <b>${fmt(s.max.y, f.dec)}</b></span>` : '<span>No data in range</span>'}</div>
+      ${s ? `<div class="range-bar" title="Current value within the period's min–max"><span style="left:${pos}%"></span></div>` : ''}
+      <div class="spark"><canvas data-spark="${f.key}" role="img" aria-label="${esc(f.name)} sparkline"></canvas></div>
+    </div>`;
+  }).join('');
+
+  // chart groups: temperature fields together (same unit, one axis), every other field on its own chart
+  const tempFields = d.fields.filter(f => /^temp/i.test(f.name) && f.unit === '°C');
+  const groups = [];
+  if (tempFields.length) groups.push(tempFields);
+  d.fields.filter(f => !tempFields.includes(f)).forEach(f => groups.push([f]));
+
+  const chartCards = groups.map((g, gi) => {
+    const title = g.map(f => f.name).join(' vs ');
+    const big = gi === 0 && g.length > 1;
+    const statRows = g.map(f => {
+      const s = statsOf(realPts(seriesOf(rows, f.key))); if (!s) return '';
+      const ch = s.last.y - s.first.y;
+      return `${g.length > 1 ? `<div style="grid-column:1/-1;padding:8px 12px 0;text-align:left;font-size:12px" class="muted"><span class="swatch" style="display:inline-block;background:${palette(f.ci)};margin-right:6px"></span>${esc(f.name)}</div>` : ''}
+        <div><b>${fmt(s.avg, f.dec)}</b><span>Average</span></div>
+        <div><b>${fmt(s.min.y, f.dec)}</b><span>Min · ${fmtShort(s.min.x)}</span></div>
+        <div><b>${fmt(s.max.y, f.dec)}</b><span>Max · ${fmtShort(s.max.x)}</span></div>
+        <div><b>${ch >= 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(ch), f.dec)}</b><span>Change</span></div>`;
+    }).join('');
+    let diff = '';
+    if (g.length === 2) {
+      const a = d.last ? num(d.last[g[1].key]) : null, b = d.last ? num(d.last[g[0].key]) : null;
+      if (a != null && b != null) diff = `<span class="pill neutral" title="${esc(g[1].name)} minus ${esc(g[0].name)}">Δ ${a - b >= 0 ? '+' : '−'}${fmt(Math.abs(a - b), 2)} ${esc(g[0].unit)}</span>`;
+    }
+    return `
+    <div class="card chart-card" ${big ? 'style="grid-column:1/-1"' : ''}>
+      <div class="card-head"><div><h3>${esc(title)}${unitTag(g[0])}</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)}</div></div>
+        <div class="tools">${diff}<button class="btn sm ghost" data-gdl="${g.map(f => f.key).join(',')}" data-glabel="${esc(title)}" title="Download these fields as CSV">${ICON.download}</button></div></div>
+      ${g.length > 1 ? `<div class="legend">${g.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>` : ''}
+      <div class="chart-box ${big ? '' : 'sm'}"><canvas data-group="${gi}" role="img" aria-label="${esc(title)} chart"></canvas></div>
+      ${statRows ? `<div class="stat-foot">${statRows}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const html = head + staleBanner + `
+    <div class="grid tiles">${tiles}</div>
+    <div class="section-title"><h2>Trends</h2><span class="faint" style="font-size:12.5px">${rows.length.toLocaleString()} points · ${aggLabel(agg)}</span></div>
+    ${rows.length ? `<div class="grid charts">${chartCards}</div>` : `<div class="card"><div class="empty"><div class="big">No readings in this period</div>Try a longer range, e.g. <button class="btn sm" onclick="setRange('7d')">7 days</button></div></div>`}`;
+
+  return {
+    html,
+    after() {
+      wireHead();
+      $$('canvas[data-spark]').forEach(cv => {
+        const f = d.fields.find(x => x.key === cv.dataset.spark);
+        const pts = seriesOf(rows, f.key);
+        if (pts.length) lineChart(cv, { series: [{ label: f.name, color: palette(f.ci), data: pts }], unit: f.unit, dec: f.dec, compact: true, spanH });
+      });
+      $$('canvas[data-group]').forEach(cv => {
+        const g = groups[Number(cv.dataset.group)];
+        lineChart(cv, {
+          series: g.map(f => ({ label: f.name, color: palette(f.ci), data: seriesOf(rows, f.key) })),
+          unit: g[0].unit, dec: g[0].dec, spanH, xmin: w.start, xmax: w.end,
+          thresholds: g.length === 1 ? thresholdLines(g[0]) : [],
+        });
+      });
+      $$('[data-gdl]').forEach(b => b.onclick = () => quickDownload(d.id, b.dataset.gdl.split(','), { ...w, agg }, 'csv', b.dataset.glabel));
+    },
+  };
+}
+
+function dataTable(d, rows, w, agg) {
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (S.tablePage >= pages) S.tablePage = 0;
+  const sorted = rows.slice().reverse();
+  const slice = sorted.slice(S.tablePage * PAGE_SIZE, (S.tablePage + 1) * PAGE_SIZE);
+  return `
+  <div class="card">
+    <div class="card-head" style="padding-bottom:12px"><div><h3>All readings</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)} · ${total.toLocaleString()} rows · newest first</div></div>
+      <div class="tools"><button class="btn sm" id="tblCsv">${ICON.download} CSV</button><button class="btn sm" id="tblJson">${ICON.download} JSON</button></div></div>
+    <div class="table-wrap" style="max-height:620px;border-radius:0">
+      <table>
+        <thead><tr><th>Time</th><th>Entry ID</th>${d.fields.map(f => `<th title="${esc(f.key)}">${esc(f.name)}</th>`).join('')}</tr></thead>
+        <tbody>${slice.length ? slice.map(r => `<tr><td>${fmtTime(r.t)}</td><td class="faint">${r.entry_id ?? '—'}</td>${d.fields.map(f => { const v = num(r[f.key]); const b = breach(f, v); return `<td>${b ? `<span class="cell-alert">${fmt(v, f.dec)}</span>` : fmt(v, f.dec)}</td>`; }).join('')}</tr>`).join('') : `<tr><td colspan="${d.fields.length + 2}" class="l"><div class="empty">No readings in this period</div></td></tr>`}</tbody>
+      </table>
+    </div>
+    <div class="pager"><span>Rows ${total ? S.tablePage * PAGE_SIZE + 1 : 0}–${Math.min(total, (S.tablePage + 1) * PAGE_SIZE)} of ${total.toLocaleString()}</span>
+      <span class="btns"><button class="btn sm" data-pg="first" ${S.tablePage === 0 ? 'disabled' : ''}>«</button><button class="btn sm" data-pg="prev" ${S.tablePage === 0 ? 'disabled' : ''}>‹ Prev</button><span style="padding:5px 8px">Page ${S.tablePage + 1} / ${pages}</span><button class="btn sm" data-pg="next" ${S.tablePage >= pages - 1 ? 'disabled' : ''}>Next ›</button><button class="btn sm" data-pg="last" ${S.tablePage >= pages - 1 ? 'disabled' : ''}>»</button></span></div>
+  </div>`;
+}
+function wireTable(d, rows, w, agg) {
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  $$('[data-pg]').forEach(b => b.onclick = () => {
+    const a = b.dataset.pg;
+    S.tablePage = a === 'first' ? 0 : a === 'last' ? pages - 1 : a === 'prev' ? Math.max(0, S.tablePage - 1) : Math.min(pages - 1, S.tablePage + 1);
+    render({ soft: true });
+  });
+  $('#tblCsv').onclick = () => quickDownload(d.id, null, { ...w, agg });
+  $('#tblJson').onclick = () => quickDownload(d.id, null, { ...w, agg }, 'json');
+}
+
+/* ================= views: alerts ================= */
+function alertsView() {
+  crumbs([{ t: 'Overview', h: '#/' }, { t: 'Alerts' }]);
+  const alerts = activeAlerts();
+  const allFields = [];
+  S.devices.forEach(d => d.fields.forEach(f => { if (!allFields.find(x => x.name === f.name)) allFields.push(f); }));
+  const list = alerts.length ? alerts.map(a => `
+    <div class="alert-row">
+      <span class="ico ${a.sev}">${a.sev === 'crit' ? ICON.crit : ICON.warn}</span>
+      <div class="body"><div class="title">${esc(a.title)}</div><div class="desc">${esc(a.desc)}</div></div>
+      <div style="text-align:right"><div class="when">${a.ts ? ago(a.ts) : ''}</div><a class="btn sm" style="margin-top:6px" href="#/device/${a.d.id}">Open device</a></div>
+    </div>`).join('') : `<div class="empty"><div class="big">${ICON.ok} All clear</div>Every device is reporting and every field is within its limits.</div>`;
+
+  const html = `
+  <div class="page-head"><div><h1>Alerts</h1><div class="sub">${alerts.length} active · evaluated on the latest reading of each device</div></div></div>
+  <div class="card">${list}</div>
+  <div class="section-title"><h2>Alert rules</h2><span class="faint" style="font-size:12.5px">Saved in this browser · apply to every device with that field</span></div>
+  <div class="card">
+    <div class="card-pad" style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;border-bottom:1px solid var(--border)">
+      <label class="field-row" style="margin:0"><span>Mark device <b>delayed</b> after (minutes)</span><input type="number" min="1" id="rStale" value="${S.rules.staleMin}"></label>
+      <label class="field-row" style="margin:0"><span>Mark device <b>offline</b> after (minutes)</span><input type="number" min="1" id="rOff" value="${S.rules.offlineMin}"></label>
+    </div>
+    <div class="table-wrap"><table class="rules">
+      <thead><tr><th>Field (as named in ThingSpeak)</th><th>Unit</th><th>Alert below</th><th>Alert above</th></tr></thead>
+      <tbody>${allFields.map(f => { const r = S.rules.fields[f.name] || {}; return `<tr><td>${esc(f.name)}</td><td class="faint">${esc(f.unit || '—')}</td><td><input type="number" step="any" data-rmin="${esc(f.name)}" value="${r.min ?? ''}" placeholder="—"></td><td><input type="number" step="any" data-rmax="${esc(f.name)}" value="${r.max ?? ''}" placeholder="—"></td></tr>`; }).join('')}</tbody>
+    </table></div>
+    <div class="pager"><span>Leave a box empty for no limit.</span><span class="btns"><button class="btn sm ghost" id="rReset">Reset defaults</button><button class="btn sm primary" id="rSave">Save rules</button></span></div>
+  </div>`;
+  return {
+    html,
+    after() {
+      $('#rSave').onclick = () => {
+        const fields = {};
+        $$('[data-rmin]').forEach(i => { const name = i.dataset.rmin; const mx = $$('[data-rmax]').find(x => x.dataset.rmax === name); const min = i.value === '' ? null : Number(i.value); const max = mx.value === '' ? null : Number(mx.value); if (min != null || max != null) fields[name] = { min, max }; });
+        S.rules = { staleMin: Math.max(1, Number($('#rStale').value) || 5), offlineMin: Math.max(1, Number($('#rOff').value) || 60), fields };
+        lsSet('vm.rules', S.rules); toast('Alert rules saved'); render({ soft: true });
+      };
+      $('#rReset').onclick = () => { S.rules = structuredClone(DEFAULT_RULES); lsSet('vm.rules', S.rules); toast('Rules reset'); render({ soft: true }); };
+    },
+  };
+}
+
+/* ================= views: export ================= */
+function exportView(onlyId, embedded = false) {
+  if (!embedded) crumbs([{ t: 'Overview', h: '#/' }, { t: 'Export data' }]);
+  const devs = S.devices.filter(d => !d.error);
+  const allFields = [];
+  devs.forEach(d => d.fields.forEach(f => { if (!allFields.find(x => x.name === f.name)) allFields.push(f); }));
+  const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const tzs = [...new Set([localTz, 'UTC', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Singapore', 'Asia/Dubai', 'Australia/Sydney'])];
+  const toLocal = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const anchor = Math.max(0, ...devs.map(d => d.lastTs || 0)) || Date.now();
+
+  const html = `
+  ${embedded ? '' : `<div class="page-head"><div><h1>Export data</h1><div class="sub">Download readings straight from ThingSpeak as CSV or JSON</div></div></div>`}
+  <div class="section-title" style="margin-top:0"><h2>Quick downloads</h2><span class="faint" style="font-size:12.5px">All fields · periods end at the device's last reading</span></div>
+  <div class="quick">${(onlyId ? devs.filter(d => d.id === onlyId) : devs).map(d => `
+    <div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(d.name)}</b>${pill(statusOf(d))}</div>
+      <div class="faint" style="font-size:12px">Channel ${d.id} · ${d.fields.length} fields · ${(d.lastEntryId || 0).toLocaleString()} readings</div>
+      <div class="row">
+        <button class="btn sm" data-q="${d.id}" data-h="24">${ICON.download} Last 24 h</button>
+        <button class="btn sm" data-q="${d.id}" data-h="168">${ICON.download} Last 7 days</button>
+        <button class="btn sm" data-q="${d.id}" data-h="720">${ICON.download} Last 30 days</button>
+        <button class="btn sm ghost" data-raw="${d.id}" title="ThingSpeak's own CSV format (last 8000 readings)">Raw ThingSpeak CSV</button>
+      </div></div>`).join('')}
+  </div>
+
+  <div class="section-title"><h2>Custom export</h2></div>
+  <form class="card card-pad" id="exForm" onsubmit="return false">
+    <div class="form-grid">
+      <fieldset><legend>Devices</legend><div class="checks">
+        <div class="mini-actions"><button type="button" data-all="dev">Select all</button><button type="button" data-none="dev">None</button></div>
+        ${devs.map(d => `<label><input type="checkbox" name="dev" value="${d.id}" ${!onlyId || onlyId === d.id ? 'checked' : ''}> ${esc(d.name)} <span class="faint">· ${d.id}</span></label>`).join('')}
+      </div></fieldset>
+      <fieldset><legend>Fields</legend><div class="checks">
+        <div class="mini-actions"><button type="button" data-all="fld">Select all</button><button type="button" data-none="fld">None</button></div>
+        ${allFields.map(f => `<label><input type="checkbox" name="fld" value="${esc(f.name)}" checked> <span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</label>`).join('')}
+      </div></fieldset>
+      <fieldset><legend>Period</legend>
+        <label class="field-row">Range<select id="exRange">
+          <option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="custom">Custom…</option></select></label>
+        <label class="field-row">From<input type="datetime-local" id="exStart" value="${toLocal(anchor - 86400e3)}" disabled></label>
+        <label class="field-row">To<input type="datetime-local" id="exEnd" value="${toLocal(anchor)}" disabled></label>
+        <div class="faint" style="font-size:12px;margin-top:6px">Presets end at the newest reading (${fmtShort(anchor)}).</div>
+      </fieldset>
+      <fieldset><legend>Options</legend>
+        <label class="field-row">Resolution<select id="exAgg">${AGG_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+        <label class="field-row">Aggregation method<select id="exMethod" disabled><option value="average">Average</option><option value="median">Median</option><option value="sum">Sum</option></select></label>
+        <label class="field-row">Time zone for local time column<select id="exTz">${tzs.map(t => `<option ${t === localTz ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+        <div class="field-row">Format<div class="radio-row"><label><input type="radio" name="exFmt" value="csv" checked> CSV (Excel)</label><label><input type="radio" name="exFmt" value="json"> JSON</label></div></div>
+        <div class="field-row">Files<div class="radio-row"><label><input type="radio" name="exFiles" value="each" checked> One per device</label><label><input type="radio" name="exFiles" value="one"> Single combined file</label></div></div>
+      </fieldset>
+    </div>
+    <div class="export-bar card" style="box-shadow:none;background:var(--surface-2);border:0">
+      <span class="muted" id="exSummary" style="font-size:13px"></span>
+      <button class="btn primary" id="exGo">${ICON.download} Download</button>
+    </div>
+    <p class="note" style="margin:12px 0 0">Raw exports page through ThingSpeak automatically (ThingSpeak returns at most 8,000 readings per request). ThingSpeak's averages treat missing values as 0.</p>
+  </form>`;
+
+  return {
+    html,
+    after() {
+      $$('[data-q]').forEach(b => b.onclick = () => {
+        const d = deviceById(b.dataset.q); const h = Number(b.dataset.h);
+        const end = d.lastTs || Date.now(); const start = end - h * 3600e3;
+        quickDownload(d.id, null, { start, end, agg: h > 24 * 10 ? '30' : '' }, 'csv', `last_${b.dataset.h}h`);
+      });
+      $$('[data-raw]').forEach(b => b.onclick = async () => {
+        const d = deviceById(b.dataset.raw);
+        try {
+          toast('Preparing download…');
+          const r = await fetch(tsUrl(d.id, 'feeds.csv', { results: 8000 }), { cache: 'no-store' });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          saveFile(`thingspeak-${d.id}.csv`, await r.text(), 'text/csv;charset=utf-8');
+          toast(`Downloaded raw ThingSpeak CSV for ${d.name}`);
+        } catch (e) { toast('Download failed: ' + e.message); }
+      });
+      const form = $('#exForm');
+      $$('[data-all]', form).forEach(b => b.onclick = () => { $$(`input[name="${b.dataset.all}"]`, form).forEach(i => i.checked = true); summary(); });
+      $$('[data-none]', form).forEach(b => b.onclick = () => { $$(`input[name="${b.dataset.none}"]`, form).forEach(i => i.checked = false); summary(); });
+      const getWin = () => {
+        const r = $('#exRange').value;
+        if (r === 'custom') return { start: new Date($('#exStart').value).getTime(), end: new Date($('#exEnd').value).getTime() };
+        return { start: anchor - Number(r) * 3600e3, end: anchor };
+      };
+      function summary() {
+        const nd = $$('input[name="dev"]:checked', form).length, nf = $$('input[name="fld"]:checked', form).length;
+        const w = getWin(); const agg = $('#exAgg').value;
+        const valid = w.end > w.start;
+        const estPer = agg ? Math.ceil((w.end - w.start) / (Number(agg) * 60e3)) : Math.ceil((w.end - w.start) / 30e3);
+        $('#exSummary').innerHTML = valid ? `${nd} device${nd === 1 ? '' : 's'} · ${nf} field${nf === 1 ? '' : 's'} · ${fmtShort(w.start)} → ${fmtShort(w.end)} · up to ~${(estPer * nd).toLocaleString()} rows` : '<span style="color:var(--crit)">End must be after start</span>';
+        $('#exGo').disabled = !valid || !nd || !nf;
+      }
+      $('#exRange').onchange = () => { const c = $('#exRange').value === 'custom'; $('#exStart').disabled = !c; $('#exEnd').disabled = !c; summary(); };
+      $('#exAgg').onchange = () => { $('#exMethod').disabled = !$('#exAgg').value; summary(); };
+      form.addEventListener('change', summary);
+      summary();
+      $('#exGo').onclick = async () => {
+        const ids = $$('input[name="dev"]:checked', form).map(i => i.value);
+        const names = $$('input[name="fld"]:checked', form).map(i => i.value);
+        const w = getWin(); const agg = $('#exAgg').value; const method = $('#exMethod').value; const tz = $('#exTz').value;
+        const fmtType = $('input[name="exFmt"]:checked', form).value; const files = $('input[name="exFiles"]:checked', form).value;
+        const btn = $('#exGo'); btn.disabled = true; btn.innerHTML = 'Preparing…';
+        try {
+          const parts = [];
+          for (const id of ids) {
+            const d = deviceById(id); const fields = d.fields.filter(f => names.includes(f.name));
+            const feeds = await fetchFeeds(id, w.start, w.end, agg, method);
+            parts.push({ d, fields, feeds });
+          }
+          const stamp = `${new Date(w.start).toISOString().slice(0, 10)}_to_${new Date(w.end).toISOString().slice(0, 10)}`;
+          let rowsTotal = 0;
+          if (fmtType === 'json') {
+            const obj = parts.map(({ d, fields, feeds }) => { rowsTotal += feeds.length; return { device: d.name, channel_id: d.id, resolution: agg ? `${method} ${agg} min` : 'raw', timezone: tz, feeds: feeds.map(r => ({ created_at: r.created_at, local_time: fmtTz(r.t, tz), entry_id: r.entry_id, ...Object.fromEntries(fields.map(f => [f.name, num(r[f.key])])) })) }; });
+            if (files === 'one') saveFile(`thingspeak_export_${stamp}.json`, JSON.stringify(obj, null, 2), 'application/json');
+            else obj.forEach((o, i) => saveFile(`${slug(parts[i].d.name)}_${parts[i].d.id}_${stamp}.json`, JSON.stringify(o, null, 2), 'application/json'));
+          } else if (files === 'one') {
+            const header = ['Device', 'Channel ID', 'created_at (UTC)', `Local time (${tz})`, 'entry_id', ...names];
+            const rows = [];
+            parts.forEach(({ d, feeds }) => feeds.forEach(r => rows.push([d.name, d.id, new Date(r.t).toISOString(), fmtTz(r.t, tz), r.entry_id ?? '', ...names.map(n => { const f = d.fields.find(x => x.name === n); return f ? (r[f.key] ?? '') : ''; })])));
+            rowsTotal = rows.length;
+            saveFile(`thingspeak_export_${stamp}.csv`, toCSV(header, rows), 'text/csv;charset=utf-8');
+          } else {
+            for (const { d, fields, feeds } of parts) {
+              const { header, rows } = buildRows(d, feeds, fields, tz); rowsTotal += rows.length;
+              saveFile(`${slug(d.name)}_${d.id}_${stamp}.csv`, toCSV(header, rows), 'text/csv;charset=utf-8');
+              await new Promise(r => setTimeout(r, 400));
+            }
+          }
+          toast(`Exported ${rowsTotal.toLocaleString()} rows from ${parts.length} device${parts.length === 1 ? '' : 's'}`);
+        } catch (e) { toast('Export failed: ' + e.message); }
+        btn.disabled = false; btn.innerHTML = `${ICON.download} Download`;
+      };
+    },
+  };
+}
+
+/* ================= controls & boot ================= */
+function setRange(k) {
+  S.range = k; lsSet('vm.range', k); S.tablePage = 0;
+  if (k === 'custom' && !S.custom) {
+    const end = Math.max(0, ...S.devices.map(d => d.lastTs || 0)) || Date.now();
+    S.custom = { start: end - 86400e3, end };
+  }
+  render();
+}
+window.setRange = setRange;
+$('#rangeSeg').addEventListener('click', e => { const b = e.target.closest('button[data-r]'); if (b) setRange(b.dataset.r); });
+$('#customApply').onclick = () => {
+  const s = new Date($('#customStart').value).getTime(), e = new Date($('#customEnd').value).getTime();
+  if (!(e > s)) return toast('End must be after start');
+  S.custom = { start: s, end: e }; lsSet('vm.custom', S.custom); render();
+};
+
+let timer;
+async function refreshNow(manual = false) {
+  clearTimeout(timer);
+  const btn = $('#refreshBtn'); btn.classList.add('spin');
+  if (manual) S.cache.clear();
+  const firstLoad = !S.loaded;
+  try { await loadDevices(); } catch (e) { if (!S.loaded) S.loadError = e.message; else toast('Refresh failed: ' + e.message); }
+  btn.classList.remove('spin');
+  const busy = document.activeElement && $('#view').contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+  const page = parseRoute().page;
+  if (manual || firstLoad || (!busy && page !== 'export')) await render({ soft: true });
+  else renderNav(parseRoute());
+  timer = setTimeout(() => refreshNow(false), REFRESH_MS);
+}
+window.refreshNow = refreshNow;
+$('#refreshBtn').onclick = () => refreshNow(true);
+$('#themeBtn').onclick = () => {
+  const next = isDark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next; lsSet('vm.theme', next);
+  try { localStorage.setItem('vm.theme', next); } catch (e) {}
+  render({ soft: true });
+};
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render({ soft: true }));
+const closeMenu = () => { $('#sidebar').classList.remove('open'); $('#scrim').classList.remove('open'); };
+$('#menuBtn').onclick = () => { $('#sidebar').classList.add('open'); $('#scrim').classList.add('open'); };
+$('#scrim').onclick = closeMenu;
+window.addEventListener('hashchange', () => { closeMenu(); S.tablePage = 0; render(); $('#view').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNow(false); });
+
+render();
+refreshNow(false);

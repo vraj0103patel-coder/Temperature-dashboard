@@ -1,0 +1,12 @@
+{
+  "name": "vessel-temperature-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live dashboard for ThingSpeak temperature & battery nodes",
+  "scripts": {
+    "dev": "node scripts/dev-server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
