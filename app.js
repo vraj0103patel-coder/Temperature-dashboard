@@ -50,10 +50,54 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = v => (v == null || v === '' || isNaN(Number(v))) ? null : Number(v);
-const isDark = () => {
-  const t = document.documentElement.dataset.theme;
-  return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-};
+// dark is the default look; light only when chosen with the toggle
+const isDark = () => document.documentElement.dataset.theme !== 'light';
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+
+/* ---------- field kinds, icons, gauges ---------- */
+function kindOf(f) {
+  const n = f.name.toLowerCase();
+  if (/^temp/.test(n)) return 'temp';
+  if (/cpu/.test(n)) return 'cpu';
+  if (f.unit === 'dBm' || /rssi|signal/.test(n)) return 'signal';
+  if (f.unit === 'V' || /volt/.test(n)) return 'volt';
+  if (/batt/.test(n)) return 'battery';
+  return 'other';
+}
+function kindIcon(f, v) {
+  const k = kindOf(f);
+  if (k === 'battery') {
+    const p = Math.max(0, Math.min(100, v ?? 0));
+    return `<svg viewBox="0 0 24 24" width="20" height="20"><rect x="2.5" y="7" width="17" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="20" y="10" width="2" height="4" rx="1" fill="currentColor"/><rect x="4.5" y="9" width="${(13 * p / 100).toFixed(1)}" height="6" rx="1.2" fill="currentColor"/></svg>`;
+  }
+  if (k === 'signal') {
+    const bars = v == null ? 0 : v > -55 ? 4 : v > -67 ? 3 : v > -80 ? 2 : v > -90 ? 1 : 0;
+    return `<svg viewBox="0 0 24 24" width="20" height="20">${[0, 1, 2, 3].map(i => `<rect x="${3 + i * 5}" y="${16 - i * 4}" width="3.4" height="${5 + i * 4}" rx="1" fill="currentColor" opacity="${i < bars ? 1 : 0.25}"/>`).join('')}</svg>`;
+  }
+  if (k === 'volt') return '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" fill="currentColor"/></svg>';
+  if (k === 'cpu') return ICON.chip;
+  if (k === 'temp') return '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 3a2.5 2.5 0 0 0-2.5 2.5v8.3a4.5 4.5 0 1 0 5 0V5.5A2.5 2.5 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="17.5" r="2" fill="currentColor"/><path d="M12 9v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+  return ICON.wave;
+}
+const KIND_COLOR = { temp: '#38bdf8', battery: '#34d399', signal: '#fbbf24', volt: '#f472b6', cpu: '#a78bfa', other: '#22d3ee' };
+let gaugeSeq = 0;
+/** 240° arc gauge with a cool→warm gradient. */
+function gaugeSvg(v, f, min = 0, max = 50) {
+  const id = 'gg' + (++gaugeSeq);
+  const R = 40, C = 2 * Math.PI * R, arc = C * 240 / 360;
+  const p = v == null ? 0 : Math.max(0, Math.min(1, (v - min) / (max - min)));
+  const ang = (150 + 240 * p) * Math.PI / 180;
+  const kx = 50 + R * Math.cos(ang), ky = 50 + R * Math.sin(ang);
+  return `<svg class="gauge" viewBox="0 0 100 88" role="img" aria-label="${esc(f.name)} ${v == null ? 'no data' : fmt(v, f.dec) + ' ' + f.unit}">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset=".55" stop-color="#a3e635"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
+    <circle cx="50" cy="50" r="${R}" fill="none" stroke="var(--track)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${arc} ${C}" transform="rotate(150 50 50)"/>
+    <circle cx="50" cy="50" r="${R}" fill="none" stroke="url(#${id})" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(arc * p).toFixed(2)} ${C}" transform="rotate(150 50 50)"/>
+    ${v == null ? '' : `<circle cx="${kx.toFixed(2)}" cy="${ky.toFixed(2)}" r="4.2" fill="var(--surface-1)" stroke="var(--text-primary)" stroke-width="2"/>`}
+    <text x="50" y="52" text-anchor="middle" class="g-val">${v == null ? '—' : fmt(v, f.dec)}</text>
+    <text x="50" y="64" text-anchor="middle" class="g-unit">${esc(f.unit)}</text>
+    <text x="17" y="86" text-anchor="middle" class="g-tick">${min}</text><text x="83" y="86" text-anchor="middle" class="g-tick">${max}</text>
+  </svg>`;
+}
 const palette = i => (isDark() ? PAL_D : PAL_L)[i % 8];
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const tsUtc = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -276,7 +320,16 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
     type: 'line',
     data: {
       datasets: series.map(s => ({
-        label: s.label, data: s.data, borderColor: s.color, backgroundColor: s.color,
+        label: s.label, data: s.data, borderColor: s.color,
+        // soft gradient fill under each line
+        fill: 'start',
+        backgroundColor: ctx => {
+          const a = ctx.chart.chartArea; if (!a) return 'transparent';
+          const g = ctx.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+          const top = series.length > 1 ? 0.16 : 0.28;
+          g.addColorStop(0, hexA(s.color, compact ? top * 0.8 : top)); g.addColorStop(1, hexA(s.color, 0));
+          return g;
+        },
         borderWidth: compact ? 1.5 : 2, pointRadius: 0, pointHoverRadius: compact ? 3 : 5,
         pointHoverBackgroundColor: s.color, pointHoverBorderColor: surf, pointHoverBorderWidth: 2,
         tension: 0.25, spanGaps: false,
@@ -465,8 +518,10 @@ async function render({ soft = false } = {}) {
     else html = await overviewView(seq);
     if (seq !== renderSeq) return; // superseded
     destroyCharts();
+    view.classList.toggle('anim', !soft);
     view.innerHTML = html.html ?? html;
     html.after?.();
+    tickClock();
     if (soft) window.scrollTo(0, scroll);
   } catch (e) {
     if (seq !== renderSeq) return;
@@ -507,16 +562,18 @@ async function overviewView(seq) {
 
   const banner = counts.off && newest ? `<div class="banner crit">${ICON.crit}<span class="grow"><b>${counts.off} of ${devs.length} devices offline.</b> Newest reading was ${ago(newest)} (${fmtTime(newest)}). Charts show the period up to each device's last reading.</span><a class="btn sm" href="#/alerts">View alerts</a></div>` : '';
 
+  const onCls = counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn';
+  const alCls = alerts.length ? (alerts.some(a => a.sev === 'crit') ? 'crit' : 'warn') : 'good';
   const kpis = `
   <div class="grid kpis">
-    <div class="card kpi"><div class="label"><span class="kpi-icon ${counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn'}">${ICON.chip}</span>Devices online</div>
+    <div class="card kpi ${onCls}"><div class="label"><span class="kpi-icon ${onCls}">${ICON.chip}</span>Devices online</div>
       <div class="value num">${counts.live}<small>/ ${devs.length}</small></div>
       <div class="foot">${counts.stale} delayed · ${counts.off} offline</div></div>
-    <div class="card kpi"><div class="label"><span class="kpi-icon ${alerts.length ? (alerts.some(a => a.sev === 'crit') ? 'crit' : 'warn') : 'good'}">${ICON.bell}</span>Active alerts</div>
+    <div class="card kpi ${alCls}"><div class="label"><span class="kpi-icon ${alCls}">${ICON.bell}</span>Active alerts</div>
       <div class="value num">${alerts.length}</div>
       <div class="foot">${alerts.length ? `<a href="#/alerts">Review alerts →</a>` : 'All readings within limits'}</div></div>
     <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.clock}</span>Last reading</div>
-      <div class="value num" style="font-size:20px;margin-top:10px">${newest ? ago(newest) : '—'}</div>
+      <div class="value num">${newest ? ago(newest) : '—'}</div>
       <div class="foot">${newest ? fmtTime(newest) : 'No data yet'}</div></div>
     <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.wave}</span>Total readings</div>
       <div class="value num">${totalEntries.toLocaleString()}</div>
@@ -548,10 +605,15 @@ async function overviewView(seq) {
     }).join('')}</tbody></table></div></div>`;
 
   const html = `
-  <div class="page-head">
-    <div><h1>Overview</h1><div class="sub"><span>${devs.length} devices</span><span>·</span><span>${esc(rangeText(w))}</span></div></div>
-    <div class="actions"><a class="btn" href="#/export">${ICON.download} Export data</a></div>
-  </div>
+  <section class="hero">
+    <div>
+      <div class="eyebrow">Fleet overview</div>
+      <h1>Vessel Monitor</h1>
+      <div class="sub"><span>${devs.length} devices on ThingSpeak</span><span>·</span><span>${esc(rangeText(w))}</span></div>
+      <div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a></div>
+    </div>
+    <div class="clock" id="heroClock" aria-live="off">--:--:--<small>--</small></div>
+  </section>
   ${banner}${kpis}
   <div class="section-title"><h2>Devices</h2></div>
   <div class="grid devices">${cards}</div>
@@ -595,14 +657,27 @@ function deviceCard(d, rows) {
   const st = statusOf(d);
   if (d.error) return `<div class="card dcard"><div class="head"><div><h3>${esc(d.name)}</h3><div class="faint" style="font-size:12px">Channel ${d.id}</div></div>${pill(st)}</div><div class="empty">${esc(d.error)}</div></div>`;
   const tf = sparkFields(d);
+  const val = f => d.last ? num(d.last[f.key]) : null;
+  const temps = d.fields.filter(f => kindOf(f) === 'temp');
+  const others = d.fields.filter(f => kindOf(f) !== 'temp');
+  let delta = '';
+  if (temps.length === 2 && val(temps[0]) != null && val(temps[1]) != null) {
+    const dv = val(temps[1]) - val(temps[0]);
+    delta = `<div class="delta-chip" title="${esc(temps[1].name)} minus ${esc(temps[0].name)}"><span>Δ</span><b>${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv), 2)}</b><span>${esc(temps[0].unit)}</span></div>`;
+  }
+  const gaugeBlock = f => {
+    const v = val(f), b = breach(f, v);
+    return `<div class="gauge-wrap">${gaugeSvg(v, f, 0, 50)}<div class="gauge-label ${b ? 'alert' : ''}"><span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</div></div>`;
+  };
   return `
   <article class="card dcard">
     <div class="head">
-      <div><h3><a href="#/device/${d.id}">${esc(d.name)}</a></h3><div class="faint" style="font-size:12px">Channel ${d.id} · updated ${ago(d.lastTs)}</div></div>
+      <div><h3><a href="#/device/${d.id}">${esc(d.name)}</a></h3><div class="meta">Channel ${d.id} · updated ${ago(d.lastTs)}</div></div>
       ${pill(st)}
     </div>
-    <div class="fields">
-      ${d.fields.map(f => { const v = d.last ? num(d.last[f.key]) : null; const b = breach(f, v); return `<div class="f ${b ? 'alert' : ''}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><div class="fname"><span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</div><div class="fval">${fmtVal(v, f)}</div></div>`; }).join('')}
+    ${temps.length ? `<div class="gauges">${temps.length === 2 ? gaugeBlock(temps[0]) + delta + gaugeBlock(temps[1]) : temps.map(gaugeBlock).join('')}</div>` : ''}
+    <div class="chips">
+      ${others.map(f => { const v = val(f), b = breach(f, v), k = kindOf(f); return `<div class="chip ${b ? 'alert' : ''}" style="--c:${KIND_COLOR[k]}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><span class="ic">${kindIcon(f, v)}</span><div class="tx"><div class="nm">${esc(f.name)}</div><div class="vl">${fmtVal(v, f)}</div></div></div>`; }).join('')}
     </div>
     <div class="spark-wrap">
       <div class="legend" style="padding:0 0 4px">${tf.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>
@@ -669,8 +744,8 @@ async function deviceView(route, seq) {
     const b = breach(f, v);
     const pos = s && s.max.y > s.min.y && v != null ? Math.max(0, Math.min(100, (v - s.min.y) / (s.max.y - s.min.y) * 100)) : 50;
     return `
-    <div class="card tile">
-      <div class="top"><div class="name"><span class="swatch" style="background:${palette(f.ci)}"></span><span title="${esc(f.name)}">${esc(f.name)}</span></div>${b ? `<span class="pill stale" title="Limit ${b.dir === 'below' ? 'min' : 'max'} ${b.lim}">${ICON.warn}</span>` : ''}</div>
+    <div class="card tile" style="--c:${palette(f.ci)}">
+      <div class="top"><div class="name"><span class="swatch" style="background:${palette(f.ci)}"></span><span title="${esc(f.name)}">${esc(f.name)}</span></div>${b ? `<span class="pill stale" title="Limit ${b.dir === 'below' ? 'min' : 'max'} ${b.lim}">${ICON.warn}</span>` : `<span class="ic">${kindIcon(f, v)}</span>`}</div>
       <div class="value" style="${b ? 'color:var(--crit)' : ''}">${fmtVal(v, f)}</div>
       <div class="stats">${s ? `<span>Min <b>${fmt(s.min.y, f.dec)}</b></span><span>Avg <b>${fmt(s.avg, f.dec)}</b></span><span>Max <b>${fmt(s.max.y, f.dec)}</b></span>` : '<span>No data in range</span>'}</div>
       ${s ? `<div class="range-bar" title="Current value within the period's min–max"><span style="left:${pos}%"></span></div>` : ''}
@@ -948,6 +1023,12 @@ function exportView(onlyId, embedded = false) {
 }
 
 /* ================= controls & boot ================= */
+function tickClock() {
+  const el = document.getElementById('heroClock'); if (!el) return;
+  const n = new Date();
+  el.innerHTML = `${n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}<small>${n.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</small>`;
+}
+setInterval(tickClock, 1000);
 function setRange(k) {
   S.range = k; lsSet('vm.range', k); S.tablePage = 0;
   if (k === 'custom' && !S.custom) {
