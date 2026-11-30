@@ -1,5 +1,5 @@
 # old Vercel serverless version (not used on GitHub Pages)
-api/
+/api/
 .vercel/
 .vercelignore
 # third-party screenshots used for research only

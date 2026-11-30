@@ -342,6 +342,21 @@ async function callGroq(messages, kbContext, turn) {
   throw lastErr;
 }
 async function groqChat(messages, kbContext, model = AI.model) {
+  // No browser key but signed in: use the server's Groq key through the API (if one is configured).
+  if (!AI.key && isAuthed()) {
+    const sys = [{ role: 'system', content: systemPrompt() }];
+    if (kbContext) sys.push({ role: 'system', content: `Knowledge base passages retrieved for this question (cite them by source and page):
+
+${kbContext}` });
+    try {
+      const j = await apiFetch('/chat', { method: 'POST', body: { model, temperature: 0.2, max_tokens: 1300, messages: [...sys, ...messages], tools: TOOL_DEFS.map(t => ({ type: 'function', function: t })), tool_choice: 'auto' } });
+      return j.choices[0].message;
+    } catch (e) {
+      if (e.status === 429) { e.retryAfter = e.retryAfter || 10; e.message = 'Groq rate limit reached (free tier ≈ 8,000 tokens per minute). Wait a minute and try again.'; }
+      if (e.status === 501) e.message = 'No Groq key is configured on the server yet. Add one in Assistant settings (saved in this browser).';
+      throw e;
+    }
+  }
   const sys = [{ role: 'system', content: systemPrompt() }];
   if (kbContext) sys.push({ role: 'system', content: `Knowledge base passages retrieved for this question (cite them by source and page):\n\n${kbContext}` });
   const r = await fetch(GROQ_URL, {
@@ -370,7 +385,7 @@ async function groqChat(messages, kbContext, model = AI.model) {
 
 async function askAssistant(question) {
   if (AI.busy || !question.trim()) return;
-  if (!AI.key) { toast('Add your Groq API key first'); return; }
+  if (!AI.key && !(isAuthed() && AI.serverGroq)) { toast('Add your Groq API key first'); return; }
   AI.busy = true;
   AI.messages.push({ role: 'user', content: question });
   AI.view.push({ role: 'user', text: question });
@@ -461,7 +476,7 @@ function md(text) {
 /* ---------------- view ---------------- */
 function assistantView() {
   crumbs([{ t: 'Overview', h: '#/' }, { t: 'Assistant' }]);
-  const hasKey = !!AI.key;
+  const hasKey = !!AI.key || (isAuthed() && AI.serverGroq === true);
   const html = `
   <div class="page-head">
     <div class="dev-title"><span class="dev-ic big ai-ic">${AI_ICON.spark}</span><div><h1>Assistant</h1><div class="sub">CCP monitoring assistant for FSSAI &amp; HACCP — answers use live sensor data and cited food-safety guidance</div></div></div>
@@ -500,6 +515,7 @@ function assistantView() {
       if ($('#aiClear')) $('#aiClear').onclick = () => { AI.messages = []; AI.view = []; paintChat(); };
       if ($('#aiSettings')) $('#aiSettings').onclick = openAiSettings;
       wireKeyCard();
+      if (isAuthed() && AI.serverGroq === undefined) apiFetch('/me').then(r => { AI.serverGroq = !!r.groq; if (AI.serverGroq && !AI.key) render(); }).catch(() => { AI.serverGroq = false; });
       if (AI.key) ta.focus();
     },
   };

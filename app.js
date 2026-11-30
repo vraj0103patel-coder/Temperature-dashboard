@@ -37,7 +37,7 @@ const S = {
   loadError: null,
   range: lsGet('vm.range', '24h'),
   custom: lsGet('vm.custom', null),
-  rules: lsGet('vm.rules', null) || structuredClone(DEFAULT_RULES),
+  rules: structuredClone(DEFAULT_RULES),
   charts: [],
   cache: new Map(),
   tablePage: 0,
@@ -193,41 +193,55 @@ function normDevice(d) {
     lastEntryId: ch.last_entry_id, created: ch.created_at,
   };
 }
-/* ThingSpeak is called directly from the browser (ThingSpeak allows CORS). Channels come from config.js. */
-const TS_API = 'https://api.thingspeak.com';
-const CONFIG_CHANNELS = ((window.VM_CONFIG && window.VM_CONFIG.channels) || []).map(c => ({ id: String(c.id), key: c.key || '', name: c.name || '' }));
-// Device list: config.js by default; once edited on "Manage devices" it is saved in this browser.
-let CHANNELS = CLIENT ? CONFIG_CHANNELS.slice() : (() => { const s = lsGet('vm.devices', null); return Array.isArray(s) ? s : CONFIG_CHANNELS.slice(); })();
-function saveChannelList(list) { CHANNELS = list; lsSet('vm.devices', list); S.cache.clear(); }
+/* Data comes from the Kitchen Monitoring API (Supabase Edge Function "api").
+ * The sensor read keys live in the database and never reach the browser. */
+const API = ((window.VM_CONFIG && window.VM_CONFIG.api) || '').replace(/\/$/, '');
+let CHANNELS = [];   // [{ id, name }] — filled from the server
+let rulesLoaded = false;
 
-/* ---------- sign-in for device management ----------
- * Note: this is a static site, so this check runs in the browser. It keeps casual visitors
- * out of the management screen but is not server-grade security. Only the password hash is stored. */
+/* ---------- sign-in (checked by the server; a signed 12-hour token is kept for this tab) ---------- */
 const AUTH_USER = 'vraj';
-const AUTH_HASH = 'ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f';
-async function sha256(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
-const isAuthed = () => { try { return sessionStorage.getItem('vm.auth') === AUTH_USER; } catch (e) { return false; } };
-function setAuthed(on) { try { on ? sessionStorage.setItem('vm.auth', AUTH_USER) : sessionStorage.removeItem('vm.auth'); } catch (e) {} }
+function authToken() { try { const t = JSON.parse(sessionStorage.getItem('vm.token') || 'null'); return t && t.exp > Date.now() ? t.token : null; } catch (e) { return null; } }
+const isAuthed = () => !!authToken();
+function setAuthed(on, tok) { try { on ? sessionStorage.setItem('vm.token', JSON.stringify(tok)) : sessionStorage.removeItem('vm.token'); } catch (e) {} }
+
+async function apiFetch(path, { method = 'GET', body, params } = {}) {
+  if (!API) throw new Error('API address missing in config.js');
+  const u = new URL(API + path);
+  if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== '') u.searchParams.set(k, v);
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const t = authToken(); if (t) headers['x-admin-token'] = t;
+  const r = await fetch(u, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, cache: 'no-store' });
+  const txt = await r.text(); let j = txt; try { j = JSON.parse(txt); } catch (e) {}
+  if (!r.ok) {
+    if (r.status === 401 && t) setAuthed(false);
+    const msg = j && j.error ? (typeof j.error === 'string' ? j.error : j.error.message) : '';
+    const err = new Error(msg || `Server returned HTTP ${r.status}`);
+    err.status = r.status; err.retryAfter = Number(r.headers.get('retry-after')) || 0; err.body = j;
+    throw err;
+  }
+  return j;
+}
 const displayName = (id, fallback) => (CHANNELS.find(c => c.id === String(id)) || {}).name || fallback || 'Device';
-const chanKey = id => (CHANNELS.find(c => c.id === String(id)) || {}).key || '';
-function tsUrl(id, path, params = {}) {
-  const u = new URL(`${TS_API}/channels/${encodeURIComponent(id)}/${path}`);
-  const k = chanKey(id); if (k) u.searchParams.set('api_key', k);
-  for (const [n, v] of Object.entries(params)) if (v != null && v !== '') u.searchParams.set(n, v);
+function feedsUrl(id, params = {}) {
+  const u = new URL(API + '/feeds'); u.searchParams.set('channel', id);
+  for (const [k, v] of Object.entries(params)) if (v != null && v !== '') u.searchParams.set(k, v);
   return u.toString();
 }
 async function tsGet(id, path, params) {
-  const r = await fetch(tsUrl(id, path, params), { cache: 'no-store' });
-  if (!r.ok) throw new Error(`Data server returned HTTP ${r.status}`);
-  const j = await r.json();
-  if (j === -1) throw new Error('Device data not accessible (check the read key in config.js)');
+  const j = await apiFetch('/feeds', { params: { channel: id, ...params } });
+  if (j === -1 || !j || !j.channel) throw new Error('Device data not accessible');
   return j;
 }
 async function loadDevices() {
-  const list = await Promise.all(CHANNELS.map(c =>
-    tsGet(c.id, 'feeds.json', { results: 2 })
-      .then(j => ({ id: c.id, channel: j.channel, feeds: j.feeds || [] }))
-      .catch(e => ({ id: c.id, error: e.message }))));
+  const j = await apiFetch('/devices');
+  CHANNELS = j.devices.map(d => ({ id: String(d.id), name: d.name }));
+  if (!rulesLoaded) {
+    try { const r = await apiFetch('/settings/alert_rules'); if (r && r.value) S.rules = r.value; } catch (e) {}
+    rulesLoaded = true;
+  }
+  const list = j.devices;
   if (list.length && list.every(d => d.error)) throw new Error(list[0].error);
   S.devices = list.map(normDevice);
   S.loaded = true; S.loadError = null; S.lastCheck = Date.now();
@@ -969,11 +983,18 @@ function alertsView() {
         const fields = {};
         $$('[data-rmin]').forEach(i => { const name = i.dataset.rmin; const mx = $$('[data-rmax]').find(x => x.dataset.rmax === name); const min = i.value === '' ? null : Number(i.value); const max = mx.value === '' ? null : Number(mx.value); if (min != null || max != null) fields[name] = { min, max }; });
         S.rules = { staleMin: Math.max(1, Number($('#rStale').value) || 5), offlineMin: Math.max(1, Number($('#rOff').value) || 60), fields };
-        lsSet('vm.rules', S.rules); toast('Alert rules saved'); render({ soft: true });
+        saveRules();
       };
-      $('#rReset').onclick = () => { S.rules = structuredClone(DEFAULT_RULES); lsSet('vm.rules', S.rules); toast('Rules reset'); render({ soft: true }); };
+      $('#rReset').onclick = () => { S.rules = structuredClone(DEFAULT_RULES); saveRules(); };
     },
   };
+}
+
+async function saveRules() {
+  if (!isAuthed()) { toast('Sign in on Manage devices to save alert rules'); return; }
+  try { await apiFetch('/settings/alert_rules', { method: 'PUT', body: S.rules }); toast('Alert rules saved for everyone'); }
+  catch (e) { toast('Could not save: ' + e.message); }
+  render({ soft: true });
 }
 
 /* ================= views: export ================= */
@@ -1046,7 +1067,7 @@ function exportView(onlyId, embedded = false) {
         const d = deviceById(b.dataset.raw);
         try {
           toast('Preparing download…');
-          const r = await fetch(tsUrl(d.id, 'feeds.csv', { results: 8000 }), { cache: 'no-store' });
+          const r = await fetch(feedsUrl(d.id, { format: 'csv', results: 8000 }), { cache: 'no-store' });
           if (!r.ok) throw new Error('HTTP ' + r.status);
           saveFile(`${slug(d.name)}_raw.csv`, await r.text(), 'text/csv;charset=utf-8');
           toast(`Downloaded raw CSV for ${d.name}`);
@@ -1140,9 +1161,15 @@ function signInView() {
       $('#siUser').focus();
       f.onsubmit = async e => {
         e.preventDefault();
-        const ok = $('#siUser').value.trim().toLowerCase() === AUTH_USER && await sha256($('#siPass').value) === AUTH_HASH;
-        if (!ok) { const er = $('#siErr'); er.hidden = false; er.textContent = 'Incorrect username or password.'; $('#siPass').select(); return; }
-        setAuthed(true); toast('Signed in as vraj');
+        const btn = f.querySelector('button[type="submit"]'); btn.disabled = true;
+        try {
+          const r = await apiFetch('/login', { method: 'POST', body: { username: $('#siUser').value, password: $('#siPass').value } });
+          setAuthed(true, { token: r.token, exp: r.exp });
+        } catch (err) {
+          btn.disabled = false;
+          const er = $('#siErr'); er.hidden = false; er.textContent = err.status === 401 ? 'Incorrect username or password.' : 'Could not sign in: ' + err.message; $('#siPass').select(); return;
+        }
+        toast('Signed in as vraj');
         await render();
         if (S.pendingAdd) { S.pendingAdd = false; openAddDevice(); }
       };
@@ -1176,26 +1203,20 @@ function manageView() {
       <thead><tr><th>Device</th><th class="l">Status</th><th class="l">Last update</th><th class="l">Fields</th><th>Actions</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`
       : `<div class="empty"><div class="big">${ICON.pot} No devices yet</div><div>Add your first device to start monitoring.</div></div>`}
-    <div class="pager"><span>Changes are saved in this browser.</span><span class="btns"><button class="btn sm ghost" id="resetDevs">Restore default devices</button></span></div>
+    <div class="pager"><span>${ICON.lock} Devices are stored securely on the server; read keys are never shown on the website.</span></div>
   </div>`;
   return {
     html,
     after() {
       $('#addDev').onclick = () => openAddDevice();
       $('#signOut').onclick = () => { setAuthed(false); toast('Signed out'); render(); };
-      $('#resetDevs').onclick = async () => {
-        if (!await confirmModal('Restore default devices?', 'The device list goes back to the original devices. Devices you added here will be removed from the dashboard.', 'Restore')) return;
-        try { localStorage.removeItem('vm.devices'); } catch (e) {}
-        CHANNELS = CONFIG_CHANNELS.slice(); S.cache.clear();
-        await refreshNow(true); toast('Default devices restored');
-      };
       $$('[data-del]').forEach(b => b.onclick = async () => {
         const c = CHANNELS.find(x => x.id === b.dataset.del); if (!c) return;
         const name = (deviceById(c.id) || {}).name || c.name || 'this device';
         if (!await confirmModal(`Delete ${name}?`, 'It will be removed from the dashboard. Its recorded sensor data is not deleted, and you can add it again later.', 'Delete', true)) return;
-        saveChannelList(CHANNELS.filter(x => x.id !== c.id));
-        S.devices = S.devices.filter(d => d.id !== c.id);
-        toast(`${name} deleted`); render({ soft: true });
+        try { await apiFetch(`/devices/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); }
+        catch (e) { toast('Delete failed: ' + e.message); if (e.status === 401) render(); return; }
+        S.cache.clear(); toast(`${name} deleted`); await refreshNow(true);
       });
     },
   };
@@ -1224,14 +1245,7 @@ function confirmModal(title, body, okLabel = 'OK', danger = false) {
   });
 }
 async function testDevice(id, key) {
-  const u = new URL(`${TS_API}/channels/${encodeURIComponent(id)}/feeds.json`);
-  u.searchParams.set('results', '1'); if (key) u.searchParams.set('api_key', key);
-  const r = await fetch(u, { cache: 'no-store' });
-  if (!r.ok) throw new Error(r.status === 404 ? 'Device ID not found' : `Server returned HTTP ${r.status}`);
-  const j = await r.json();
-  if (j === -1 || !j.channel) throw new Error('Not accessible — check the read key');
-  const fields = []; for (let n = 1; n <= 8; n++) if (j.channel['field' + n]) fields.push(j.channel['field' + n]);
-  return { name: j.channel.name || '', fields, last: (j.feeds || [])[0] || null };
+  return apiFetch('/devices/test', { method: 'POST', body: { channel_id: id, read_key: key } });
 }
 function openAddDevice() {
   if (!isAuthed()) { S.pendingAdd = true; location.hash = '#/manage'; return; }
@@ -1266,11 +1280,11 @@ function openAddDevice() {
     const t = tested && tested.id === id ? tested : await runTest();
     btn.disabled = false;
     if (!t) return;
-    const name = $('#adName', f).value.trim() || t.name || `Device ${CHANNELS.length + 1}`;
-    saveChannelList([...CHANNELS, { id, key: t.key, name }]);
-    m.close();
-    toast(`${name} added`);
-    await refreshNow(true);
+    btn.disabled = true;
+    try {
+      const r = await apiFetch('/devices', { method: 'POST', body: { channel_id: id, read_key: t.key, name: $('#adName', f).value.trim() } });
+      m.close(); toast(`${r.name} added`); S.cache.clear(); await refreshNow(true);
+    } catch (err) { btn.disabled = false; status('bad', esc(err.message)); }
   };
 }
 
