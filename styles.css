@@ -549,3 +549,27 @@ legend { font: 600 13.5px var(--font-head); padding: 0 6px; }
 .ai-src { display: flex; flex-direction: column; padding: 6px 10px; border-radius: 8px; background: var(--surface-1); border: 1px solid var(--border); margin-top: 6px; }
 .ai-src span { color: var(--text-tertiary); font-size: 11.5px; }
 .ai-status { margin-left: 10px; font-size: 12.5px; color: var(--text-secondary); align-self: center; }
+
+/* ---------- client portal (client.html) ---------- */
+.portal-tag { font-style: normal; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-ink); margin-top: 4px; }
+.dot.neutral { background: var(--text-tertiary); box-shadow: none; }
+.c-hero-text { margin: 8px 0 0; max-width: 620px; color: var(--text-secondary); font-size: 15px; line-height: 1.6; }
+.c-tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); margin-bottom: 4px; }
+.c-reads { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 8px 18px 4px; }
+.c-read { padding: 14px 16px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border); }
+.c-read-head { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
+.c-read-head i { width: 8px; height: 8px; border-radius: 50%; }
+.c-read.warm .c-read-head i { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.c-read.cool .c-read-head i { background: var(--cool); box-shadow: 0 0 8px var(--cool); }
+.c-read-val { font: 700 34px/1.15 var(--font-head); letter-spacing: -0.02em; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.c-read.warm .c-read-val { color: var(--accent-ink); }
+.c-read.cool .c-read-val { color: var(--cool); }
+.c-read-val span { font-size: 15px; color: var(--text-secondary); font-weight: 600; margin-left: 6px; }
+.c-read-mm { font-size: 12px; color: var(--text-tertiary); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.c-trend-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
+.c-trend-head .legend { text-transform: none; letter-spacing: 0; }
+.c-card .pill.neutral svg { width: 13px; height: 13px; }
+.c-audit { display: flex; align-items: center; gap: 14px; padding: 16px 20px; margin-top: 22px; }
+.c-audit .grow { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+.c-audit .grow span { color: var(--text-secondary); }
+.c-audit-ic { flex: none; width: 42px; height: 42px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--good); background: var(--good-bg); }

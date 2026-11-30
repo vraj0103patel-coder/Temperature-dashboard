@@ -6,6 +6,8 @@
 
 /* ================= constants ================= */
 const REFRESH_MS = 30000;
+// Client portal (client.html) sets window.VM_MODE = 'client': temperatures only, no alerts/admin/AI.
+const CLIENT = window.VM_MODE === 'client';
 const PAGE_SIZE = 50;
 const RANGES = [
   { k: '1h', label: '1H', h: 1 },
@@ -33,7 +35,7 @@ const S = {
   devices: [],
   loaded: false,
   loadError: null,
-  range: lsGet('vm.range', '24h'),
+  range: (() => { const r = lsGet('vm.range', '24h'); return CLIENT && !['24h', '7d', '30d'].includes(r) ? '24h' : r; })(),
   custom: lsGet('vm.custom', null),
   rules: lsGet('vm.rules', null) || structuredClone(DEFAULT_RULES),
   charts: [],
@@ -166,6 +168,15 @@ const ICON = {
 };
 
 /* ================= data ================= */
+/** Client portal: a temperature of exactly 0.00 while the other probe reads normally is a probe fault, not food temperature — hide it. */
+function cleanForClient(r, fields) {
+  if (!CLIENT || !r) return r;
+  const t = fields.filter(f => kindOf(f) === 'temp');
+  if (t.length < 2) return r;
+  const out = { ...r };
+  t.forEach(f => { const v = num(r[f.key]); const others = t.filter(o => o !== f).map(o => num(r[o.key])); if (v === 0 && others.some(o => o != null && Math.abs(o) > 2)) out[f.key] = null; });
+  return out;
+}
 function normDevice(d) {
   if (d.error || !d.channel) return { id: String(d.id), name: displayName(d.id, ''), error: d.error || 'Unavailable', fields: [], last: null, lastTs: null };
   const ch = d.channel;
@@ -175,7 +186,8 @@ function normDevice(d) {
     if (name) { const unit = unitOf(name); fields.push({ n, key: 'field' + n, name, unit, dec: decimalsOf(unit) }); }
   }
   fields.forEach((f, i) => { f.ci = i; });
-  const last = d.feeds.length ? d.feeds[d.feeds.length - 1] : null;
+  if (CLIENT) { const t = fields.filter(f => kindOf(f) === 'temp'); fields.length = 0; fields.push(...t); }
+  const last = d.feeds.length ? cleanForClient(d.feeds[d.feeds.length - 1], fields) : null;
   return {
     id: String(ch.id), name: displayName(ch.id, ch.name), description: ch.description || '',
     fields, last, lastTs: last ? Date.parse(last.created_at) : null,
@@ -186,7 +198,7 @@ function normDevice(d) {
 const TS_API = 'https://api.thingspeak.com';
 const CONFIG_CHANNELS = ((window.VM_CONFIG && window.VM_CONFIG.channels) || []).map(c => ({ id: String(c.id), key: c.key || '', name: c.name || '' }));
 // Device list: config.js by default; once edited on "Manage devices" it is saved in this browser.
-let CHANNELS = (() => { const s = lsGet('vm.devices', null); return Array.isArray(s) ? s : CONFIG_CHANNELS.slice(); })();
+let CHANNELS = CLIENT ? CONFIG_CHANNELS.slice() : (() => { const s = lsGet('vm.devices', null); return Array.isArray(s) ? s : CONFIG_CHANNELS.slice(); })();
 function saveChannelList(list) { CHANNELS = list; lsSet('vm.devices', list); S.cache.clear(); }
 
 /* ---------- sign-in for device management ----------
@@ -240,7 +252,8 @@ async function fetchFeeds(id, start, end, agg = '', method = 'average') {
     curEnd = Date.parse(f[0].created_at) - 1000;
     if (curEnd <= start) break;
   }
-  const v = feeds.map(r => ({ ...r, t: Date.parse(r.created_at) }));
+  const dv = CLIENT ? deviceById(id) : null;
+  const v = feeds.map(r => ({ ...(dv ? cleanForClient(r, dv.fields) : r), t: Date.parse(r.created_at) }));
   S.cache.set(key, { t: Date.now(), v });
   return v;
 }
@@ -279,12 +292,14 @@ function statusOf(d) {
 function pill(st) { return `<span class="pill ${st.k}"><span class="dot"></span>${esc(st.label)}</span>`; }
 function ruleFor(f) { return S.rules.fields[f.name] || null; }
 function breach(f, v) {
+  if (CLIENT) return null;
   const r = ruleFor(f); if (!r || v == null) return null;
   if (r.min != null && r.min !== '' && v < Number(r.min)) return { dir: 'below', lim: Number(r.min) };
   if (r.max != null && r.max !== '' && v > Number(r.max)) return { dir: 'above', lim: Number(r.max) };
   return null;
 }
 function activeAlerts() {
+  if (CLIENT) return [];
   const out = [];
   for (const d of S.devices) {
     const st = statusOf(d);
@@ -493,6 +508,7 @@ async function quickDownload(id, fieldKeys, w, fmtType = 'csv', label = '') {
 
 /* ================= shell ================= */
 function renderNav(route) {
+  if (CLIENT) return renderClientNav(route);
   const alerts = activeAlerts();
   const crit = alerts.filter(a => a.sev === 'crit').length;
   const devLinks = S.devices.map(d => {
@@ -515,7 +531,7 @@ function renderNav(route) {
 function renderRangeSeg(route) {
   const show = route.page === 'overview' || route.page === 'device';
   $('#rangeSeg').parentElement.style.display = show ? '' : 'none';
-  $('#rangeSeg').innerHTML = RANGES.map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
+  $('#rangeSeg').innerHTML = RANGES.filter(r => !CLIENT || ['24h', '7d', '30d'].includes(r.k)).map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
   $('#customRange').hidden = !(show && S.range === 'custom');
   if (S.range === 'custom') {
     const toLocal = ms => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
@@ -531,6 +547,7 @@ function crumbs(parts) {
 function parseRoute() {
   const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (p[0] === 'device' && p[1]) return { page: 'device', id: p[1], tab: p[2] || 'dashboard' };
+  if (CLIENT) return { page: 'overview' };
   if (['alerts', 'export', 'manage', 'assistant'].includes(p[0])) return { page: p[0] };
   return { page: 'overview' };
 }
@@ -552,7 +569,7 @@ async function render({ soft = false } = {}) {
     else if (route.page === 'export') html = exportView();
     else if (route.page === 'manage') html = manageView();
     else if (route.page === 'assistant') html = assistantView();
-    else html = await overviewView(seq);
+    else html = CLIENT ? await clientOverviewView(seq) : await overviewView(seq);
     if (seq !== renderSeq) return; // superseded
     destroyCharts();
     view.classList.toggle('anim', !soft);
@@ -647,7 +664,7 @@ async function overviewView(seq) {
       <div class="eyebrow">Fleet overview</div>
       <h1>Kitchen Monitoring</h1>
       <div class="sub"><span class="inline-ic">${ICON.pot}${devs.length} devices</span><span class="inline-ic">${ICON.calendar}${esc(rangeText(w))}</span></div>
-      <div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a></div>
+      <div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a><a class="btn ghost" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.ext} Client view</a></div>
     </div>
     <div class="clock-card"><div class="clock" id="heroClock" aria-live="off">--:--:--<small>--</small></div></div>
   </section>
@@ -734,31 +751,32 @@ async function deviceView(route, seq) {
   if (!d) { crumbs([{ t: 'Overview', h: '#/' }, { t: 'Not found' }]); return `<div class="card"><div class="empty"><div class="big">Device not found</div><a href="#/">Back to overview</a></div></div>`; }
   crumbs([{ t: 'Overview', h: '#/' }, { t: d.name }]);
   const st = statusOf(d);
-  const tab = ['dashboard', 'data', 'export'].includes(route.tab) ? route.tab : 'dashboard';
+  const tab = (CLIENT ? ['dashboard', 'data'] : ['dashboard', 'data', 'export']).includes(route.tab) ? route.tab : 'dashboard';
   const head = `
   <div class="page-head">
     <div>
       <div class="dev-title"><span class="dev-ic big">${ICON.pot}</span><div>
       <h1>${esc(d.name)}</h1>
-      <div class="sub">${pill(st)}<span class="inline-ic" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ICON.clock}Updated ${ago(d.lastTs)}</span><span>·</span><span>${(d.lastEntryId || 0).toLocaleString()} readings</span></div>
+      <div class="sub">${CLIENT ? '' : pill(st)}<span class="inline-ic" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ICON.clock}Updated ${ago(d.lastTs)}</span><span>·</span><span>${(d.lastEntryId || 0).toLocaleString()} readings</span></div>
       </div></div>
       ${d.description ? `<div class="muted" style="margin-top:6px;font-size:13px">${esc(d.description)}</div>` : ''}
     </div>
     <div class="actions">
-      <button class="btn" id="dlCsv">${ICON.download} Download CSV</button>
-      <button class="btn" id="dlJson">${ICON.download} JSON</button>
+      ${CLIENT ? '' : `<button class="btn" id="dlCsv">${ICON.download} Download CSV</button>
+      <button class="btn" id="dlJson">${ICON.download} JSON</button>`}
     </div>
   </div>
   <nav class="tabs">
     <a href="#/device/${d.id}" class="${tab === 'dashboard' ? 'active' : ''}">Dashboard</a>
     <a href="#/device/${d.id}/data" class="${tab === 'data' ? 'active' : ''}">Data table</a>
-    <a href="#/device/${d.id}/export" class="${tab === 'export' ? 'active' : ''}">Export</a>
+    ${CLIENT ? '' : `<a href="#/device/${d.id}/export" class="${tab === 'export' ? 'active' : ''}">Export</a>`}
   </nav>`;
   if (d.error) return head + `<div class="card"><div class="empty">${esc(d.error)}</div></div>`;
 
   const w = windowFor(d.lastTs);
   const agg = autoAgg(w.end - w.start);
   const wireHead = () => {
+    if (CLIENT) return;
     $('#dlCsv').onclick = () => quickDownload(d.id, null, { ...w, agg });
     $('#dlJson').onclick = () => quickDownload(d.id, null, { ...w, agg }, 'json');
   };
@@ -775,7 +793,7 @@ async function deviceView(route, seq) {
   if (tab === 'data') return { html: head + dataTable(d, rows, w, agg), after() { wireHead(); wireTable(d, rows, w, agg); } };
 
   // ---- dashboard tab ----
-  const staleBanner = st.k !== 'live' && d.lastTs ? `<div class="banner ${st.k === 'off' ? 'offline' : 'warn'}">${ICON.warn}<span class="grow">${esc(d.name)} has not reported since <b>${fmtTime(d.lastTs)}</b> (${ago(d.lastTs)}). Values below are the last known readings.</span></div>` : '';
+  const staleBanner = !CLIENT && st.k !== 'live' && d.lastTs ? `<div class="banner ${st.k === 'off' ? 'offline' : 'warn'}">${ICON.warn}<span class="grow">${esc(d.name)} has not reported since <b>${fmtTime(d.lastTs)}</b> (${ago(d.lastTs)}). Values below are the last known readings.</span></div>` : '';
 
   // ---- hero: the inside temperature is the headline number (research: "make the inside temp the hero") ----
   const valOf = f => d.last ? num(d.last[f.key]) : null;
@@ -848,7 +866,7 @@ async function deviceView(route, seq) {
     return `
     <div class="card chart-card ${compactG ? 'compact' : ''}" ${big ? 'style="grid-column:1/-1"' : ''}>
       <div class="card-head"><div><h3>${g.length === 1 ? `<span class="h-ic" style="color:${KIND_COLOR[kindOf(g[0])]}">${kindIcon(g[0], cur)}</span>` : ''}${esc(title)}${unitTag(g[0])}</h3><div class="meta">${cs ? `Min ${fmt(cs.min.y, g[0].dec)} · Max ${fmt(cs.max.y, g[0].dec)} · ${esc(rangeText(w))}` : `${ICON.calendar} ${esc(rangeText(w))} · ${aggLabel(agg)}${big ? ' · drag to zoom' : ''}`}</div></div>
-        <div class="tools">${cur != null ? `<span class="cur-val">${fmtVal(cur, g[0])}</span>` : ''}${diff}<button class="btn sm ghost" data-gdl="${g.map(f => f.key).join(',')}" data-glabel="${esc(title)}" title="Download these fields as CSV">${ICON.download}</button></div></div>
+        <div class="tools">${cur != null ? `<span class="cur-val">${fmtVal(cur, g[0])}</span>` : ''}${diff}${CLIENT ? '' : `<button class="btn sm ghost" data-gdl="${g.map(f => f.key).join(',')}" data-glabel="${esc(title)}" title="Download these fields as CSV">${ICON.download}</button>`}</div></div>
       ${g.length > 1 ? `<div class="legend">${g.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>` : ''}
       <div class="chart-box ${big ? '' : compactG ? 'xs' : 'sm'}"><canvas data-group="${gi}" role="img" aria-label="${esc(title)} chart"></canvas></div>
       ${statRows ? `<div class="stat-foot">${statRows}</div>` : ''}
@@ -892,7 +910,7 @@ function dataTable(d, rows, w, agg) {
   return `
   <div class="card">
     <div class="card-head" style="padding-bottom:12px"><div><h3>All readings</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)} · ${total.toLocaleString()} rows · newest first</div></div>
-      <div class="tools"><button class="btn sm" id="tblCsv">${ICON.download} CSV</button><button class="btn sm" id="tblJson">${ICON.download} JSON</button></div></div>
+      <div class="tools">${CLIENT ? '' : `<button class="btn sm" id="tblCsv">${ICON.download} CSV</button><button class="btn sm" id="tblJson">${ICON.download} JSON</button>`}</div></div>
     <div class="table-wrap" style="max-height:620px;border-radius:0">
       <table>
         <thead><tr><th>Time</th><th>Entry ID</th>${d.fields.map(f => `<th title="${esc(f.key)}">${esc(f.name)}</th>`).join('')}</tr></thead>
@@ -910,6 +928,7 @@ function wireTable(d, rows, w, agg) {
     S.tablePage = a === 'first' ? 0 : a === 'last' ? pages - 1 : a === 'prev' ? Math.max(0, S.tablePage - 1) : Math.min(pages - 1, S.tablePage + 1);
     render({ soft: true });
   });
+  if (CLIENT) return;
   $('#tblCsv').onclick = () => quickDownload(d.id, null, { ...w, agg });
   $('#tblJson').onclick = () => quickDownload(d.id, null, { ...w, agg }, 'json');
 }
@@ -977,7 +996,7 @@ function exportView(onlyId, embedded = false) {
         <button class="btn sm" data-q="${d.id}" data-h="24">${ICON.download} Last 24 h</button>
         <button class="btn sm" data-q="${d.id}" data-h="168">${ICON.download} Last 7 days</button>
         <button class="btn sm" data-q="${d.id}" data-h="720">${ICON.download} Last 30 days</button>
-        <button class="btn sm ghost" data-raw="${d.id}" title="Original format, last 8,000 readings">Raw CSV</button>
+        ${CLIENT ? '' : `<button class="btn sm ghost" data-raw="${d.id}" title="Original format, last 8,000 readings">Raw CSV</button>`}
       </div></div>`).join('')}
   </div>
 
@@ -1309,4 +1328,4 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 
 render();
 refreshNow(false);
-$('#userBtn').onclick = () => { location.hash = '#/manage'; };
+if ($('#userBtn')) $('#userBtn').onclick = () => { location.hash = '#/manage'; };
