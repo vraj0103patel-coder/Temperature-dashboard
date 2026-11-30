@@ -35,7 +35,7 @@ const S = {
   devices: [],
   loaded: false,
   loadError: null,
-  range: (() => { const r = lsGet('vm.range', '24h'); return CLIENT && !['24h', '7d', '30d'].includes(r) ? '24h' : r; })(),
+  range: lsGet('vm.range', '24h'),
   custom: lsGet('vm.custom', null),
   rules: lsGet('vm.rules', null) || structuredClone(DEFAULT_RULES),
   charts: [],
@@ -531,7 +531,7 @@ function renderNav(route) {
 function renderRangeSeg(route) {
   const show = route.page === 'overview' || route.page === 'device';
   $('#rangeSeg').parentElement.style.display = show ? '' : 'none';
-  $('#rangeSeg').innerHTML = RANGES.filter(r => !CLIENT || ['24h', '7d', '30d'].includes(r.k)).map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
+  $('#rangeSeg').innerHTML = RANGES.map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
   $('#customRange').hidden = !(show && S.range === 'custom');
   if (S.range === 'custom') {
     const toLocal = ms => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
