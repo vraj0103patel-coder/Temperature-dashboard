@@ -27,11 +27,14 @@ const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", ...extra } });
 
 /* ---------- secrets & tokens ---------- */
+// Cached for 60 s so password changes in the database take effect within a minute.
 let secretCache: Record<string, string> | null = null;
+let secretAt = 0;
 async function secrets() {
-  if (secretCache) return secretCache;
+  if (secretCache && Date.now() - secretAt < 60_000) return secretCache;
   const rows = await sql`select key, value from public.server_secrets`;
   secretCache = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  secretAt = Date.now();
   return secretCache;
 }
 const enc = new TextEncoder();
