@@ -11,6 +11,10 @@ A free, live dashboard for kitchen-vessel temperature sensors, hosted on GitHub 
 - **Export data:** CSV or JSON for any devices, fields and period, raw or averaged, in any time zone.
 - **Manage devices** (sign-in required): add a device (with a connection test) or delete one.
 - **Assistant (AI):** chat about your sensors in plain English, or tap a suggested question. It uses Groq (`openai/gpt-oss-120b`) with tool calling, MCP-style. The model calls tools (`list_devices`, `get_field_stats`, `get_readings`, `compare_devices`, `get_alerts`) that read the live dashboard data, so its answers are based on real numbers.
+  - **RAG for CCP / FSSAI / HACCP:** [`kb.js`](kb.js) is a knowledge base of short passages with sources and page numbers: FSSAI Catering Guidance 2018 limits for cooking, hot holding, cooling, reheating, cold holding and thawing; the HACCP 12 steps and 7 principles; monitoring, corrective action, verification and record keeping; and how to read this system's inside/outside vessel data.
+    - For each question, the most relevant passages are retrieved in the browser (BM25 ranking), added to the prompt and listed under the answer as sources.
+    - The `ccp_check` tool tests the actual readings against FSSAI critical limits for each process stage. It also reports monitoring gaps and probe faults, and detects an idle vessel.
+    - Edit `kb.js` to add your own HACCP plan details, SOPs or limits.
   - You enter your Groq API key once on the Assistant page. It is stored **in that browser only** and is never part of the website or this repo.
   - Get a free key at https://console.groq.com/keys.
 
