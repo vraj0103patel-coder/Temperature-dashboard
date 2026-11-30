@@ -502,6 +502,7 @@ function renderNav(route) {
   }).join('');
   $('#nav').innerHTML = `
     <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
+    <a href="#/assistant" class="${route.page === 'assistant' ? 'active' : ''}">${AI_ICON.spark}<span class="grow">Assistant</span><span class="nav-new">AI</span></a>
     <a href="#/alerts" class="${route.page === 'alerts' ? 'active' : ''}">${ICON.bell}<span class="grow">Alerts</span>${alerts.length ? `<span class="badge ${crit ? '' : 'warn'}">${alerts.length}</span>` : ''}</a>
     <a href="#/export" class="${route.page === 'export' ? 'active' : ''}">${ICON.download}<span class="grow">Export data</span></a>
     <a href="#/manage" class="${route.page === 'manage' ? 'active' : ''}">${ICON.gear}<span class="grow">Manage devices</span>${isAuthed() ? '' : `<span class="nav-lock" title="Sign-in required">${ICON.lock}</span>`}</a>
@@ -530,7 +531,7 @@ function crumbs(parts) {
 function parseRoute() {
   const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (p[0] === 'device' && p[1]) return { page: 'device', id: p[1], tab: p[2] || 'dashboard' };
-  if (p[0] === 'alerts' || p[0] === 'export' || p[0] === 'manage') return { page: p[0] };
+  if (['alerts', 'export', 'manage', 'assistant'].includes(p[0])) return { page: p[0] };
   return { page: 'overview' };
 }
 let renderSeq = 0;
@@ -550,6 +551,7 @@ async function render({ soft = false } = {}) {
     else if (route.page === 'alerts') html = alertsView();
     else if (route.page === 'export') html = exportView();
     else if (route.page === 'manage') html = manageView();
+    else if (route.page === 'assistant') html = assistantView();
     else html = await overviewView(seq);
     if (seq !== renderSeq) return; // superseded
     destroyCharts();
@@ -1286,7 +1288,7 @@ async function refreshNow(manual = false) {
   const busy = document.activeElement && $('#view').contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   const page = parseRoute().page;
   // don't redraw (and lose the user's zoom) while a chart is zoomed in
-  if (manual || firstLoad || (!busy && page !== 'export' && !anyZoomed())) await render({ soft: true });
+  if (manual || firstLoad || (!busy && page !== 'export' && page !== 'assistant' && !anyZoomed())) await render({ soft: true });
   else renderNav(parseRoute());
   timer = setTimeout(() => refreshNow(false), REFRESH_MS);
 }
