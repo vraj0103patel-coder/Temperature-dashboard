@@ -525,8 +525,8 @@ function renderNav(route) {
     <div class="nav-label">Devices (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No devices yet' : 'Loading…'}</div>`}`;
   $('#sidebarFoot').innerHTML = `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
-  $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">V</span><span class="user-name">vraj</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
-  $('#userBtn').title = isAuthed() ? 'Signed in as vraj — manage devices' : 'Sign in to manage devices';
+  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">V</span><span class="user-name">vraj</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
+  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as vraj — manage devices' : 'Sign in to manage devices';
 }
 function renderRangeSeg(route) {
   const show = route.page === 'overview' || route.page === 'device';
