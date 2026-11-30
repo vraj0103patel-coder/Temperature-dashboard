@@ -19,7 +19,7 @@ function renderClientNav(route) {
     <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
     <div class="nav-label">Vessels (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No vessels' : 'Loading…'}</div>`}`;
-  $('#sidebarFoot').innerHTML = `<span>${ICON.clock}</span><span>Updates every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
+  $('#sidebarFoot').innerHTML = signOutHtml() + `<span>${ICON.clock}</span><span>Updates every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
 }
 
 function clientCard(d, rows) {

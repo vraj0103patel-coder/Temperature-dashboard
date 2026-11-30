@@ -1,15 +1,16 @@
 // Kitchen Monitoring API — Supabase Edge Function "api"
-// Public:  GET  /api/devices            device list (no keys) + latest readings
+// Open:    POST /api/login              {username,password} -> {token, exp, role}
+// Signed in (header x-admin-token, role admin or client):
+//          GET  /api/devices            device list (no keys) + latest readings
 //          GET  /api/feeds?channel=…    readings proxy (read key added server-side)
 //          GET  /api/settings/alert_rules
-//          POST /api/login              {username,password} -> {token, exp}
-// Admin (header x-admin-token):
+//          GET  /api/me
+// Admin role only:
 //          POST   /api/devices          {channel_id, name, read_key}
 //          DELETE /api/devices/:channel_id
 //          POST   /api/devices/test     {channel_id, read_key}
 //          PUT    /api/settings/alert_rules
 //          POST   /api/chat             Groq chat-completions proxy (needs GROQ_API_KEY)
-//          GET    /api/me
 import postgres from "npm:postgres@3.4.4";
 
 const TS = "https://api.thingspeak.com";
@@ -45,10 +46,10 @@ function safeEq(a: string, b: string) {
   let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
-async function issueToken(user: string) {
+async function issueToken(user: string, role: string) {
   const exp = Date.now() + 12 * 3600e3;
-  const payload = `${user}.${exp}`;
-  return { token: `${btoa(payload)}.${await hmac(payload)}`, exp };
+  const payload = `${user}.${role}.${exp}`;
+  return { token: `${btoa(payload)}.${await hmac(payload)}`, exp, role, user };
 }
 async function checkToken(req: Request) {
   const t = req.headers.get("x-admin-token") || "";
@@ -56,8 +57,8 @@ async function checkToken(req: Request) {
   if (!p || !sig) return null;
   let payload = ""; try { payload = atob(p); } catch { return null; }
   if (!safeEq(sig, await hmac(payload))) return null;
-  const [user, exp] = payload.split(".");
-  return Number(exp) > Date.now() ? user : null;
+  const [user, role, exp] = payload.split(".");
+  return Number(exp) > Date.now() && (role === "admin" || role === "client") ? { user, role } : null;
 }
 
 /* ---------- ThingSpeak helpers ---------- */
@@ -86,7 +87,23 @@ Deno.serve(async (req) => {
   const path = url.pathname.replace(/^.*\/api/, "").replace(/\/+$/, "") || "/";
   const m = req.method;
   try {
-    // ---- public ----
+    // ---- open: sign-in ----
+    if (m === "POST" && path === "/login") {
+      const b = await req.json().catch(() => ({}));
+      const s = await secrets();
+      const u = String(b.username || "").trim().toLowerCase(), h = await sha256(String(b.password || ""));
+      const role = u === s.admin_user && safeEq(h, s.admin_password_sha256) ? "admin"
+        : s.client_user && u === s.client_user && safeEq(h, s.client_password_sha256 || "") ? "client" : null;
+      if (!role) { await new Promise((r) => setTimeout(r, 800)); return json({ error: "Incorrect username or password." }, 401); }
+      return json(await issueToken(u, role));
+    }
+
+
+    // ---- everything below requires a valid sign-in ----
+    const auth = await checkToken(req);
+    if (!auth) return json({ error: "Sign-in required" }, 401);
+    if (m === "GET" && path === "/me") return json({ user: auth.user, role: auth.role, groq: auth.role === "admin" && !!Deno.env.get("GROQ_API_KEY") });
+
     if (m === "GET" && path === "/devices") {
       const rows = await deviceRows();
       const devices = await Promise.all(rows.map(async (d) => {
@@ -118,19 +135,8 @@ Deno.serve(async (req) => {
       const [row] = await sql`select value from public.settings where key = 'alert_rules'`;
       return json({ value: row?.value ?? null });
     }
-    if (m === "POST" && path === "/login") {
-      const b = await req.json().catch(() => ({}));
-      const s = await secrets();
-      const ok = String(b.username || "").trim().toLowerCase() === s.admin_user && safeEq(await sha256(String(b.password || "")), s.admin_password_sha256);
-      if (!ok) { await new Promise((r) => setTimeout(r, 800)); return json({ error: "Incorrect username or password." }, 401); }
-      return json({ user: s.admin_user, ...(await issueToken(s.admin_user)) });
-    }
-
-    // ---- admin ----
-    const user = await checkToken(req);
-    if (!user) return json({ error: "Sign-in required" }, 401);
-
-    if (m === "GET" && path === "/me") return json({ user, groq: !!Deno.env.get("GROQ_API_KEY") });
+    // ---- admin role only ----
+    if (auth.role !== "admin") return json({ error: "Admin access required" }, 403);
     if (m === "POST" && path === "/devices/test") {
       const b = await req.json().catch(() => ({}));
       const ch = String(b.channel_id || "").trim();

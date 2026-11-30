@@ -573,3 +573,13 @@ legend { font: 600 13.5px var(--font-head); padding: 0 6px; }
 .c-audit .grow { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
 .c-audit .grow span { color: var(--text-secondary); }
 .c-audit-ic { flex: none; width: 42px; height: 42px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--good); background: var(--good-bg); }
+
+/* ---------- sign-in gate (private site) ---------- */
+body.locked .app { display: none; }
+body:not(.locked) .gate { display: none; }
+.gate { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.gate-card { max-width: 420px; }
+.gate-card h1 { font-size: 26px; }
+.gate-note { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 16px 0 0 !important; font-size: 12px; color: var(--text-tertiary); }
+.sidebar-foot { flex-wrap: wrap; }
+.signout-btn { width: 100%; justify-content: flex-start; margin: 0 0 10px -8px; padding-left: 8px; }

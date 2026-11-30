@@ -201,9 +201,63 @@ let rulesLoaded = false;
 
 /* ---------- sign-in (checked by the server; a signed 12-hour token is kept for this tab) ---------- */
 const AUTH_USER = 'vraj';
-function authToken() { try { const t = JSON.parse(sessionStorage.getItem('vm.token') || 'null'); return t && t.exp > Date.now() ? t.token : null; } catch (e) { return null; } }
-const isAuthed = () => !!authToken();
-function setAuthed(on, tok) { try { on ? sessionStorage.setItem('vm.token', JSON.stringify(tok)) : sessionStorage.removeItem('vm.token'); } catch (e) {} }
+// Which roles may open this page: the admin dashboard needs 'admin'; the client portal accepts 'client' or 'admin'.
+const ROLES_OK = CLIENT ? ['client', 'admin'] : ['admin'];
+function authInfo() { try { const t = JSON.parse(localStorage.getItem('vm.auth') || 'null'); return t && t.exp > Date.now() ? t : null; } catch (e) { return null; } }
+function authToken() { const a = authInfo(); return a ? a.token : null; }
+const hasAccess = () => { const a = authInfo(); return !!a && ROLES_OK.includes(a.role); };
+const isAuthed = () => { const a = authInfo(); return !!a && a.role === 'admin'; };
+function setAuthed(on, tok) { try { on ? localStorage.setItem('vm.auth', JSON.stringify({ token: tok.token, exp: tok.exp, role: tok.role, user: tok.user })) : localStorage.removeItem('vm.auth'); } catch (e) {} }
+
+/* ---------- full-page sign-in gate: nothing is shown or fetched until signed in ---------- */
+function showGate(msg) {
+  clearTimeout(timer);
+  document.body.classList.add('locked');
+  let g = document.getElementById('gate');
+  if (!g) { document.body.insertAdjacentHTML('afterbegin', '<div id="gate" class="gate"></div>'); g = document.getElementById('gate'); }
+  g.innerHTML = `
+  <form class="card signin gate-card" id="gateForm" autocomplete="on">
+    <img src="logo.svg" alt="" width="64" height="64" class="signin-logo">
+    <h1>Kitchen Monitoring</h1>
+    <p class="muted">${CLIENT ? 'Sign in to view your kitchen temperature records.' : 'Admin sign-in'}</p>
+    <label class="field-row">Username<span class="input-ic">${ICON.user}<input type="text" id="gUser" autocomplete="username" required></span></label>
+    <label class="field-row">Password<span class="input-ic pw">${ICON.lock}<input type="password" id="gPass" autocomplete="current-password" required><button type="button" class="pw-eye" aria-label="Show password">${ICON.eye}</button></span></label>
+    <div class="form-error" id="gErr" role="alert" ${msg ? '' : 'hidden'}>${msg ? esc(msg) : ''}</div>
+    <button class="btn primary block" type="submit">Sign in</button>
+    <p class="gate-note">${ICON.lock} Private site · sessions last 12 hours</p>
+  </form>`;
+  wireEye(g);
+  setTimeout(() => { const u = document.getElementById('gUser'); if (u) u.focus(); }, 30);
+  document.getElementById('gateForm').onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button[type="submit"]'), er = document.getElementById('gErr');
+    btn.disabled = true; er.hidden = true;
+    try {
+      const r = await apiFetch('/login', { method: 'POST', body: { username: document.getElementById('gUser').value, password: document.getElementById('gPass').value } });
+      if (!ROLES_OK.includes(r.role)) {
+        btn.disabled = false; er.hidden = false;
+        er.innerHTML = 'This account can only open the <a href="client.html">client portal</a>.';
+        return;
+      }
+      setAuthed(true, r);
+      document.body.classList.remove('locked');
+      S.loaded = false; S.cache.clear();
+      render(); await refreshNow(true);
+    } catch (err) {
+      btn.disabled = false; er.hidden = false;
+      er.textContent = err.status === 401 ? 'Incorrect username or password.' : 'Could not sign in: ' + err.message;
+      document.getElementById('gPass').select();
+    }
+  };
+}
+function signOutAll() {
+  setAuthed(false);
+  S.loaded = false; S.devices = []; S.cache.clear(); CHANNELS = [];
+  destroyCharts(); $('#view').innerHTML = '';
+  showGate();
+}
+document.addEventListener('click', e => { if (e.target.closest('#signOutAll')) signOutAll(); });
+const signOutHtml = () => { const a = authInfo(); return a ? `<button class="btn sm ghost signout-btn" id="signOutAll" title="Sign out">${ICON.logout} Sign out <span class="faint">(${esc(a.user)})</span></button>` : ''; };
 
 async function apiFetch(path, { method = 'GET', body, params } = {}) {
   if (!API) throw new Error('API address missing in config.js');
@@ -215,7 +269,7 @@ async function apiFetch(path, { method = 'GET', body, params } = {}) {
   const r = await fetch(u, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, cache: 'no-store' });
   const txt = await r.text(); let j = txt; try { j = JSON.parse(txt); } catch (e) {}
   if (!r.ok) {
-    if (r.status === 401 && t) setAuthed(false);
+    if (r.status === 401 && t) { setAuthed(false); if (path !== '/login') setTimeout(() => showGate('Your session has ended. Please sign in again.'), 0); }
     const msg = j && j.error ? (typeof j.error === 'string' ? j.error : j.error.message) : '';
     const err = new Error(msg || `Server returned HTTP ${r.status}`);
     err.status = r.status; err.retryAfter = Number(r.headers.get('retry-after')) || 0; err.body = j;
@@ -537,7 +591,7 @@ function renderNav(route) {
     <a href="#/manage" class="${route.page === 'manage' ? 'active' : ''}">${ICON.gear}<span class="grow">Manage devices</span>${isAuthed() ? '' : `<span class="nav-lock" title="Sign-in required">${ICON.lock}</span>`}</a>
     <div class="nav-label">Devices (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No devices yet' : 'Loading…'}</div>`}`;
-  $('#sidebarFoot').innerHTML = `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
+  $('#sidebarFoot').innerHTML = signOutHtml() + `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
   if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">V</span><span class="user-name">vraj</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
   if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as vraj — manage devices' : 'Sign in to manage devices';
 }
@@ -1067,7 +1121,7 @@ function exportView(onlyId, embedded = false) {
         const d = deviceById(b.dataset.raw);
         try {
           toast('Preparing download…');
-          const r = await fetch(feedsUrl(d.id, { format: 'csv', results: 8000 }), { cache: 'no-store' });
+          const r = await fetch(feedsUrl(d.id, { format: 'csv', results: 8000 }), { cache: 'no-store', headers: { 'x-admin-token': authToken() || '' } });
           if (!r.ok) throw new Error('HTTP ' + r.status);
           saveFile(`${slug(d.name)}_raw.csv`, await r.text(), 'text/csv;charset=utf-8');
           toast(`Downloaded raw CSV for ${d.name}`);
@@ -1164,7 +1218,7 @@ function signInView() {
         const btn = f.querySelector('button[type="submit"]'); btn.disabled = true;
         try {
           const r = await apiFetch('/login', { method: 'POST', body: { username: $('#siUser').value, password: $('#siPass').value } });
-          setAuthed(true, { token: r.token, exp: r.exp });
+          setAuthed(true, r);
         } catch (err) {
           btn.disabled = false;
           const er = $('#siErr'); er.hidden = false; er.textContent = err.status === 401 ? 'Incorrect username or password.' : 'Could not sign in: ' + err.message; $('#siPass').select(); return;
@@ -1209,7 +1263,7 @@ function manageView() {
     html,
     after() {
       $('#addDev').onclick = () => openAddDevice();
-      $('#signOut').onclick = () => { setAuthed(false); toast('Signed out'); render(); };
+      $('#signOut').onclick = () => signOutAll();
       $$('[data-del]').forEach(b => b.onclick = async () => {
         const c = CHANNELS.find(x => x.id === b.dataset.del); if (!c) return;
         const name = (deviceById(c.id) || {}).name || c.name || 'this device';
@@ -1313,6 +1367,7 @@ $('#customApply').onclick = () => {
 
 let timer;
 async function refreshNow(manual = false) {
+  if (!hasAccess()) { showGate(); return; }
   clearTimeout(timer);
   const btn = $('#refreshBtn'); btn.classList.add('spin');
   if (manual) S.cache.clear();
@@ -1341,6 +1396,5 @@ $('#scrim').onclick = closeMenu;
 window.addEventListener('hashchange', () => { closeMenu(); S.tablePage = 0; render(); $('#view').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNow(false); });
 
-render();
-refreshNow(false);
+if (hasAccess()) { render(); refreshNow(false); } else showGate();
 if ($('#userBtn')) $('#userBtn').onclick = () => { location.hash = '#/manage'; };
