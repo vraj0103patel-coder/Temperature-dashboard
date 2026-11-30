@@ -186,7 +186,6 @@ function normDevice(d) {
     if (name) { const unit = unitOf(name); fields.push({ n, key: 'field' + n, name, unit, dec: decimalsOf(unit) }); }
   }
   fields.forEach((f, i) => { f.ci = i; });
-  if (CLIENT) { const t = fields.filter(f => kindOf(f) === 'temp'); fields.length = 0; fields.push(...t); }
   const last = d.feeds.length ? cleanForClient(d.feeds[d.feeds.length - 1], fields) : null;
   return {
     id: String(ch.id), name: displayName(ch.id, ch.name), description: ch.description || '',
@@ -569,7 +568,7 @@ async function render({ soft = false } = {}) {
     else if (route.page === 'export') html = exportView();
     else if (route.page === 'manage') html = manageView();
     else if (route.page === 'assistant') html = assistantView();
-    else html = CLIENT ? await clientOverviewView(seq) : await overviewView(seq);
+    else html = await overviewView(seq);
     if (seq !== renderSeq) return; // superseded
     destroyCharts();
     view.classList.toggle('anim', !soft);
@@ -614,18 +613,20 @@ async function overviewView(seq) {
   if (!S.compareField || !allFields.find(f => f.name === S.compareField)) S.compareField = allFields[0]?.name || null;
   const cmpField = allFields.find(f => f.name === S.compareField);
 
-  const banner = counts.off && newest ? `<div class="banner offline">${ICON.warn}<span class="grow"><b>${counts.off} of ${devs.length} devices offline.</b> Newest reading was ${ago(newest)}.</span><a class="btn sm" href="#/alerts">View alerts</a></div>` : '';
+  const banner = !CLIENT && counts.off && newest ? `<div class="banner offline">${ICON.warn}<span class="grow"><b>${counts.off} of ${devs.length} devices offline.</b> Newest reading was ${ago(newest)}.</span><a class="btn sm" href="#/alerts">View alerts</a></div>` : '';
 
-  const onCls = counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn';
+  const onCls = CLIENT ? '' : counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn';
   const alCls = alerts.length ? (alerts.some(a => a.sev === 'crit') ? 'crit' : 'warn') : 'good';
   const kpis = `
   <div class="grid kpis">
     <div class="card kpi ${onCls}"><div class="label"><span class="kpi-icon ${onCls}">${ICON.chip}</span>Devices online</div>
       <div class="value num">${counts.live}<small>/ ${devs.length}</small></div>
       <div class="foot">${counts.stale} delayed · ${counts.off} offline</div></div>
-    <div class="card kpi ${alCls}"><div class="label"><span class="kpi-icon ${alCls}">${ICON.bell}</span>Active alerts</div>
+    ${CLIENT ? `<div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.pot}</span>Vessels monitored</div>
+      <div class="value num">${devs.length}</div>
+      <div class="foot">Inside &amp; outside temperature</div></div>` : `<div class="card kpi ${alCls}"><div class="label"><span class="kpi-icon ${alCls}">${ICON.bell}</span>Active alerts</div>
       <div class="value num">${alerts.length}</div>
-      <div class="foot">${alerts.length ? `<a href="#/alerts">Review alerts →</a>` : 'All readings within limits'}</div></div>
+      <div class="foot">${alerts.length ? `<a href="#/alerts">Review alerts →</a>` : 'All readings within limits'}</div></div>`}
     <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.clock}</span>Last reading</div>
       <div class="value num">${newest ? ago(newest) : '—'}</div>
       <div class="foot">${newest ? fmtTime(newest) : 'No data yet'}</div></div>
@@ -641,7 +642,7 @@ async function overviewView(seq) {
   <div class="section-title"><h2>Compare devices</h2>${cmpSelect}</div>
   <div class="card chart-card">
     <div class="card-head"><div><h3>${esc(cmpField.name)}${unitTag(cmpField)}</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)}</div></div>
-      <div class="tools"><button class="btn sm ghost" id="cmpDl" title="Download this comparison as CSV">${ICON.download} CSV</button></div></div>
+      <div class="tools">${CLIENT ? '' : `<button class="btn sm ghost" id="cmpDl" title="Download this comparison as CSV">${ICON.download} CSV</button>`}</div></div>
     <div class="legend">${devs.map((d, i) => `<span><i style="background:${palette(i)}"></i>${esc(d.name)}</span>`).join('')}</div>
     <div class="chart-box"><canvas id="cmpChart" role="img" aria-label="Comparison of ${esc(cmpField.name)} across devices"></canvas></div>
   </div>` : '';
@@ -661,15 +662,15 @@ async function overviewView(seq) {
   const html = `
   <section class="hero">
     <div>
-      <div class="eyebrow">Fleet overview</div>
+      <div class="eyebrow">${CLIENT ? 'Live temperature monitoring' : 'Fleet overview'}</div>
       <h1>Kitchen Monitoring</h1>
       <div class="sub"><span class="inline-ic">${ICON.pot}${devs.length} devices</span><span class="inline-ic">${ICON.calendar}${esc(rangeText(w))}</span></div>
-      <div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a><a class="btn ghost" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.ext} Client view</a></div>
+      ${CLIENT ? '' : `<div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a><a class="btn ghost" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.ext} Client view</a></div>`}
     </div>
     <div class="clock-card"><div class="clock" id="heroClock" aria-live="off">--:--:--<small>--</small></div></div>
   </section>
   ${banner}${kpis}
-  <div class="section-title"><h2>Devices</h2><button class="btn sm" id="ovAdd">${ICON.plus} Add device</button></div>
+  <div class="section-title"><h2>Devices</h2>${CLIENT ? '' : `<button class="btn sm" id="ovAdd">${ICON.plus} Add device</button>`}</div>
   ${devs.length ? `<div class="grid devices">${cards}</div>` : `<div class="card"><div class="empty"><div class="big">${ICON.pot} No devices yet</div><div>Add a device to start monitoring.</div></div></div>`}
   ${compare}
   ${table}`;
@@ -691,7 +692,7 @@ async function overviewView(seq) {
         if (series.every(s => !s.data.length)) cv.parentElement.innerHTML = `<div class="empty-chart">No readings in this period</div>`;
         else lineChart(cv, { series, unit: cmpField.unit, dec: cmpField.dec, spanH: (w.end - w.start) / 3600e3, thresholds: thresholdLines(cmpField) });
         $('#cmpField').onchange = e => { S.compareField = e.target.value; lsSet('vm.compareField', S.compareField); render({ soft: true }); };
-        $('#cmpDl').onclick = () => {
+        if ($('#cmpDl')) $('#cmpDl').onclick = () => {
           const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
           const rows = [];
           devs.forEach(d => { const f = d.fields.find(x => x.name === cmpField.name); if (!f) return; (byId[d.id] || []).forEach(r => rows.push([d.name, new Date(r.t).toISOString(), fmtTz(r.t, tz), r[f.key] ?? ''])); });
@@ -699,7 +700,7 @@ async function overviewView(seq) {
         };
       }
       $$('[data-dl]').forEach(b => b.onclick = () => { const d = deviceById(b.dataset.dl); const w2 = windowFor(d.lastTs); quickDownload(d.id, null, { ...w2, agg: autoAgg(w2.end - w2.start) }); });
-      $('#ovAdd').onclick = () => openAddDevice();
+      if ($('#ovAdd')) $('#ovAdd').onclick = () => openAddDevice();
     },
   };
 }
@@ -740,7 +741,7 @@ function deviceCard(d, rows) {
     </div>
     <div class="foot">
       <span class="faint" style="font-size:12px">${rows ? rows.length.toLocaleString() : 0} points in range</span>
-      <span style="display:flex;gap:6px"><button class="btn sm" data-dl="${d.id}">${ICON.download} CSV</button><a class="btn sm primary" href="#/device/${d.id}">Open dashboard</a></span>
+      <span style="display:flex;gap:6px">${CLIENT ? '' : `<button class="btn sm" data-dl="${d.id}">${ICON.download} CSV</button>`}<a class="btn sm primary" href="#/device/${d.id}">Open dashboard</a></span>
     </div>
   </article>`;
 }

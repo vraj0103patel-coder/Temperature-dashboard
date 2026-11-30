@@ -22,8 +22,8 @@ A free, live dashboard for kitchen-vessel temperature sensors, hosted on GitHub 
 `client.html` is a separate, read-only page for clients:
 https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
 
-- Shows only the vessel temperatures (Temp. Inside Vessel and Temp. Outside Vessel): an overview with live readings, min and max and a trend chart, plus each vessel's dashboard and data table.
-- Has **no** AI Assistant, alerts, Manage devices, add or delete device, sign-in, data export or downloads, and no battery, signal or gateway diagnostics.
+- Has the same overview as the main dashboard (gauges, device cards, comparison chart, device list), plus each device's dashboard and data table.
+- Has **no** AI Assistant, alerts or alert highlighting, Manage devices, add or delete device, sign-in, data export or downloads.
 - Probe-fault readings (exactly 0.00 °C while the other probe reads normally) are shown as "Reading unavailable" instead of a false temperature.
 - It runs on the same code as the main dashboard (`window.VM_MODE = 'client'`), designed from the Stitch "Client Overview" screen (`research/stitch/client-preview.png`).
 
