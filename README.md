@@ -23,7 +23,8 @@ A free, live dashboard for kitchen-vessel temperature sensors, hosted on GitHub 
 https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
 
 - Has the same overview as the main dashboard (gauges, device cards, comparison chart, device list), plus each device's dashboard and data table.
-- Has **no** AI Assistant, alerts or alert highlighting, Manage devices, add or delete device, sign-in, data export or downloads.
+- Opens **without sign-in** (anyone with the link can view it).
+- Has **no** AI Assistant, alerts or alert highlighting, Manage devices, add or delete device, data export or downloads.
 - Probe-fault readings (exactly 0.00 °C while the other probe reads normally) are shown as "Reading unavailable" instead of a false temperature.
 - It runs on the same code as the main dashboard (`window.VM_MODE = 'client'`), designed from the Stitch "Client Overview" screen (`research/stitch/client-preview.png`).
 
@@ -34,13 +35,13 @@ https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
   - `server_secrets`: admin username, password hash and token-signing key.
   - Row Level Security is on, with no public access.
 - **Edge Function `api`** ([supabase/functions/api/index.ts](supabase/functions/api/index.ts)) is the only way in:
-  - **Public:** device list, readings and alert rules. Sensor read keys are added on the server and never reach the browser.
+  - **Public (read-only, used by the client portal):** device list and readings. Sensor read keys are added on the server and never reach the browser.
   - **Sign-in:** `POST /login` checks the password hash on the server and returns a signed 12-hour token.
-  - **Admin (token required):** add, test or delete devices; save alert rules; AI chat proxy. The chat proxy uses the `GROQ_API_KEY` function secret if one is set; otherwise the Assistant uses a key saved in the browser.
+  - **Admin (token required):** CSV export, alert rules, add, test or delete devices, AI chat proxy. The chat proxy uses the `GROQ_API_KEY` function secret if one is set; otherwise the Assistant uses a key saved in the browser.
 - `config.js` holds only the API address. Manage devices on the **Manage devices** page; changes are shared by everyone.
 
 ## Sign-in
-**Manage devices** (and saving alert rules) requires signing in as `vraj`. The check runs on the server.
+The admin dashboard (`index.html`) requires signing in as `vraj`. The check runs on the server. The client portal needs no sign-in.
 To change the password, update `admin_password_sha256` in `server_secrets` (SHA-256 of the new password).
 
 ## Design

@@ -1,8 +1,9 @@
 // Kitchen Monitoring API — Supabase Edge Function "api"
 // Open:    POST /api/login              {username,password} -> {token, exp, role}
-// Signed in (header x-admin-token, role admin or client):
-//          GET  /api/devices            device list (no keys) + latest readings
-//          GET  /api/feeds?channel=…    readings proxy (read key added server-side)
+//          GET  /api/devices            device list (no keys) + latest readings   (client portal, no sign-in)
+//          GET  /api/feeds?channel=…    readings proxy, JSON only (read key added server-side)
+// Signed in (header x-admin-token):
+//          GET  /api/feeds?format=csv   raw CSV export
 //          GET  /api/settings/alert_rules
 //          GET  /api/me
 // Admin role only:
@@ -102,10 +103,11 @@ Deno.serve(async (req) => {
     }
 
 
-    // ---- everything below requires a valid sign-in ----
+    // ---- read-only vessel data is open (the client portal has no login); everything else needs a sign-in ----
     const auth = await checkToken(req);
-    if (!auth) return json({ error: "Sign-in required" }, 401);
-    if (m === "GET" && path === "/me") return json({ user: auth.user, role: auth.role, groq: auth.role === "admin" && !!Deno.env.get("GROQ_API_KEY") });
+    const openRead = m === "GET" && (path === "/devices" || (path === "/feeds" && url.searchParams.get("format") !== "csv"));
+    if (!auth && !openRead) return json({ error: "Sign-in required" }, 401);
+    if (m === "GET" && path === "/me" && auth) return json({ user: auth.user, role: auth.role, groq: auth.role === "admin" && !!Deno.env.get("GROQ_API_KEY") });
 
     if (m === "GET" && path === "/devices") {
       const rows = await deviceRows();
@@ -139,7 +141,7 @@ Deno.serve(async (req) => {
       return json({ value: row?.value ?? null });
     }
     // ---- admin role only ----
-    if (auth.role !== "admin") return json({ error: "Admin access required" }, 403);
+    if (!auth || auth.role !== "admin") return json({ error: "Admin access required" }, 403);
     if (m === "POST" && path === "/devices/test") {
       const b = await req.json().catch(() => ({}));
       const ch = String(b.channel_id || "").trim();
