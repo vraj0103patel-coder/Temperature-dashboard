@@ -10,13 +10,19 @@ const REFRESH_MS = 30000;
 const CLIENT = window.VM_MODE === 'client';
 const PAGE_SIZE = 50;
 const RANGES = [
-  { k: '1h', label: '1H', h: 1 },
-  { k: '6h', label: '6H', h: 6 },
-  { k: '24h', label: '24H', h: 24 },
-  { k: '7d', label: '7D', h: 168 },
-  { k: '30d', label: '30D', h: 720 },
+  { k: '6h', label: '6H', t: '6 hours', h: 6 },
+  { k: '1d', label: '1D', t: '1 day', h: 24 },
+  { k: '2d', label: '2D', t: '2 days', h: 48 },
+  { k: '3d', label: '3D', t: '3 days', h: 72 },
+  { k: '4d', label: '4D', t: '4 days', h: 96 },
+  { k: '5d', label: '5D', t: '5 days', h: 120 },
+  { k: '7d', label: '7D', t: '7 days', h: 168 },
+  { k: '10d', label: '10D', t: '10 days', h: 240 },
+  { k: '30d', label: '30D', t: '30 days', h: 720 },
   { k: 'custom', label: 'Custom' },
 ];
+const DEFAULT_RANGE = '1d';
+const HOT_HOLD = 65;   // °C — FSSAI hot-holding critical limit (see kb.js)
 const AGG_OPTIONS = [
   ['', 'Raw (every reading)'], ['10', '10 minutes'], ['15', '15 minutes'], ['30', '30 minutes'],
   ['60', '1 hour'], ['240', '4 hours'], ['720', '12 hours'], ['1440', '1 day'],
@@ -35,7 +41,7 @@ const S = {
   devices: [],
   loaded: false,
   loadError: null,
-  range: lsGet('vm.range', '24h'),
+  range: RANGES.some(r => r.k === lsGet('vm.range', '')) ? lsGet('vm.range', '') : DEFAULT_RANGE,
   custom: lsGet('vm.custom', null),
   rules: structuredClone(DEFAULT_RULES),
   charts: [],
@@ -81,24 +87,46 @@ function kindIcon(f, v) {
   if (k === 'temp') return '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 3a2.5 2.5 0 0 0-2.5 2.5v8.3a4.5 4.5 0 1 0 5 0V5.5A2.5 2.5 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="17.5" r="2" fill="currentColor"/><path d="M12 9v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
   return ICON.wave;
 }
-const KIND_COLOR = { temp: '#f59e0b', battery: '#34d399', signal: '#a78bfa', volt: '#f472b6', cpu: '#60a5fa', other: '#22d3ee' };
-let gaugeSeq = 0;
-/** 240° arc gauge with a cool→warm gradient. */
-function gaugeSvg(v, f, min = 0, max = 50) {
-  const id = 'gg' + (++gaugeSeq);
-  const R = 40, C = 2 * Math.PI * R, arc = C * 240 / 360;
-  const p = v == null ? 0 : Math.max(0, Math.min(1, (v - min) / (max - min)));
-  const ang = (150 + 240 * p) * Math.PI / 180;
-  const kx = 50 + R * Math.cos(ang), ky = 50 + R * Math.sin(ang);
-  return `<svg class="gauge" viewBox="0 0 100 80" role="img" aria-label="${esc(f.name)} ${v == null ? 'no data' : fmt(v, f.dec) + ' ' + f.unit}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset=".6" stop-color="#fbbf24"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
-    <circle cx="50" cy="50" r="${R}" fill="none" stroke="var(--track)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${arc} ${C}" transform="rotate(150 50 50)"/>
-    <circle cx="50" cy="50" r="${R}" fill="none" stroke="url(#${id})" stroke-width="7" stroke-linecap="round" stroke-dasharray="${(arc * p).toFixed(2)} ${C}" transform="rotate(150 50 50)"/>
-    <text x="50" y="52" text-anchor="middle" class="g-val">${v == null ? '—' : fmt(v, f.dec)}</text>
-    <text x="50" y="64" text-anchor="middle" class="g-unit">${esc(f.unit)}</text>
+const KIND_COLOR = { temp: '#FF9933', battery: '#34d399', signal: '#a78bfa', volt: '#f472b6', cpu: '#60a5fa', other: '#22d3ee' };
+let artSeq = 0;
+/** Cooking-vessel illustration: saffron fill = inside temperature on a 0–100 °C scale, dashed line = hot-holding limit. */
+function vesselArt(v) {
+  const id = 'va' + (++artSeq);
+  const p = v == null ? 0 : Math.max(0, Math.min(1, v / 100));
+  const top = 44, h = 96, y = top + h * (1 - p), ly = top + h * (1 - HOT_HOLD / 100);
+  const hot = v != null && v >= 60;
+  return `<svg class="vessel-svg" viewBox="0 0 120 150" role="img" aria-label="Inside temperature ${v == null ? 'no data' : fmt(v, 1) + ' °C'}">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB766"/><stop offset="1" stop-color="#E8650A"/></linearGradient>
+    <clipPath id="${id}c"><rect x="22" y="${top}" width="76" height="${h}" rx="14"/></clipPath></defs>
+    ${hot ? `<g class="steam" stroke="var(--text-tertiary)" stroke-width="2.4" fill="none" stroke-linecap="round"><path d="M46 20c-4 4 4 6 0 10"/><path d="M60 16c-4 4 4 6 0 10"/><path d="M74 20c-4 4 4 6 0 10"/></g>` : ''}
+    <rect x="54" y="30" width="12" height="7" rx="3" fill="var(--border-strong)"/>
+    <rect x="28" y="36" width="64" height="6" rx="3" fill="var(--border-strong)"/>
+    <rect x="6" y="58" width="18" height="8" rx="4" fill="var(--border-strong)"/><rect x="96" y="58" width="18" height="8" rx="4" fill="var(--border-strong)"/>
+    <rect x="22" y="${top}" width="76" height="${h}" rx="14" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+    <rect x="22" y="${y.toFixed(1)}" width="76" height="${(top + h - y).toFixed(1)}" fill="url(#${id}g)" clip-path="url(#${id}c)" opacity=".95"/>
+    <line x1="24" x2="96" y1="${ly}" y2="${ly}" stroke="var(--text-primary)" stroke-opacity=".55" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <text x="101" y="${ly + 3}" class="art-tick">${HOT_HOLD}°</text>
   </svg>`;
 }
 const palette = i => (isDark() ? PAL_D : PAL_L)[i % 8];
+/* Temperature colours go by the field's NAME, not its position: the vessels list their
+ * inside/outside probes in different field slots. Inside = saffron, outside = blue. */
+const isInside = f => /inside|inner|core/i.test(f.name);
+const isOutside = f => /outside|outer|ambient/i.test(f.name);
+const C_IN = () => isDark() ? '#FF9933' : '#EA7C12';
+const C_OUT = () => isDark() ? '#4D94F2' : '#2F80ED';
+const C_DIFF = () => isDark() ? '#A78BFA' : '#7C3AED';
+function fcolor(f) {
+  if (kindOf(f) === 'temp') { if (isInside(f)) return C_IN(); if (isOutside(f)) return C_OUT(); }
+  return palette(f.ci);
+}
+/** Inside / outside temperature fields of a device (either may be missing). */
+function tempPair(d) {
+  const t = d.fields.filter(f => kindOf(f) === 'temp');
+  const inside = t.find(isInside) || null, outside = t.find(isOutside) || null;
+  return { inside, outside, temps: t };
+}
+const shortName = f => f.name.replace(/^temp\.?\s*/i, '').replace(/\s*\(([^)]+)\)\s*$/, ' $1');
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const tsUtc = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 
@@ -165,7 +193,18 @@ const ICON = {
   logout: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   check: '<svg viewBox="0 0 24 24" width="15" height="15"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 12.5l3 3 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   trend: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M3 17l6-6 4 4 8-8M15 7h6v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" width="17" height="17"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" width="17" height="17"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  wifi: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.5a9 9 0 0 1 12.4 0M9.2 16a4 4 0 0 1 5.6 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="19.3" r="1.4" fill="currentColor"/></svg>',
+  wifiOff: '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M2.5 9a14 14 0 0 1 19 0M5.8 12.5a9 9 0 0 1 12.4 0M9.2 16a4 4 0 0 1 5.6 0M3 3l18 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  flame: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2.2 1-3.6 2.2-4.8.3 1.6 1 2.6 2.3 3.1C11 9 11 6 12 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M4 4v16h16M8 15l3-4 3 2 5-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  devices: '<svg viewBox="0 0 24 24" width="15" height="15"><rect x="3" y="4" width="11" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.9"/><rect x="16" y="9" width="5" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M7 16h3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  thermo: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3a2.5 2.5 0 0 0-2.5 2.5v8.3a4.5 4.5 0 1 0 5 0V5.5A2.5 2.5 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="17.5" r="2" fill="currentColor"/><path d="M12 9v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  delta: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 4 3 20h18L12 4z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
 };
+const fmtLong = ms => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 /* ================= data ================= */
 /** Client portal: a temperature of exactly 0.00 while the other probe reads normally is a probe fault, not food temperature — hide it. */
@@ -257,7 +296,12 @@ function signOutAll() {
   showGate();
 }
 document.addEventListener('click', e => { if (e.target.closest('#signOutAll')) signOutAll(); });
-const signOutHtml = () => { const a = authInfo(); return a ? `<button class="btn sm ghost signout-btn" id="signOutAll" title="Sign out">${ICON.logout} Sign out <span class="faint">(${esc(a.user)})</span></button>` : ''; };
+const signOutHtml = () => { const a = authInfo(); return a ? `<button class="btn sm compact" id="signOutAll" title="Sign out (${esc(a.user)})">${ICON.logout}<span class="lbl">Sign out</span></button>` : ''; };
+/** LPG-style "LIVE" indicator in the top bar: green while at least one vessel is online. */
+function livePill() {
+  const on = S.devices.some(d => statusOf(d).k === 'live');
+  return `<span class="live-pill ${on ? '' : 'off'}" title="${S.lastCheck ? 'Checked ' + new Date(S.lastCheck).toLocaleTimeString() : ''}"><span class="dot ${on ? 'live' : 'off'}"></span>${on ? 'LIVE' : 'OFFLINE'}</span>`;
+}
 
 async function apiFetch(path, { method = 'GET', body, params } = {}) {
   if (!API) throw new Error('API address missing in config.js');
@@ -326,9 +370,9 @@ async function fetchFeeds(id, start, end, agg = '', method = 'average') {
 }
 function autoAgg(spanMs) {
   const h = spanMs / 3600e3;
-  if (h <= 36) return '';
-  if (h <= 240) return '30';
-  if (h <= 1100) return '240';
+  if (h <= 72) return '';      // up to 3 days: every reading
+  if (h <= 250) return '10';   // 4–10 days: 10-minute averages
+  if (h <= 1100) return '60';  // up to ~45 days: hourly averages
   return '1440';
 }
 function aggLabel(a) { const o = AGG_OPTIONS.find(x => x[0] === a); return a ? `${o ? o[1] : a + ' min'} averages` : 'raw readings'; }
@@ -336,15 +380,23 @@ function aggLabel(a) { const o = AGG_OPTIONS.find(x => x[0] === a); return a ? `
 /** Window for charts: presets end at the device's latest reading (so offline devices still show their last data). */
 function windowFor(anchorTs) {
   if (S.range === 'custom' && S.custom) return { start: S.custom.start, end: S.custom.end, custom: true };
-  const r = RANGES.find(x => x.k === S.range && x.h) || RANGES[2];
+  const r = RANGES.find(x => x.k === S.range && x.h) || RANGES.find(x => x.k === DEFAULT_RANGE);
   const end = anchorTs || Date.now();
   return { start: end - r.h * 3600e3, end };
 }
 function rangeText(w) {
-  const r = RANGES.find(x => x.k === S.range);
+  const r = RANGES.find(x => x.k === S.range && x.h) || RANGES.find(x => x.k === DEFAULT_RANGE);
   if (w.custom) return `${fmtShort(w.start)} → ${fmtShort(w.end)}`;
   const near = Math.abs(Date.now() - w.end) < 5 * 60e3;
-  return `Last ${r.label.toLowerCase()}${near ? '' : ` up to last reading (${fmtShort(w.end)})`}`;
+  return `Last ${r.t}${near ? '' : ` up to last reading (${fmtShort(w.end)})`}`;
+}
+/** Time-range selector (6H … 30D, Custom) with a calendar icon; shown on the overview and vessel pages. */
+function rangeBar() {
+  const toLocal = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const c = S.custom || { start: Date.now() - 86400e3, end: Date.now() };
+  return `<div class="range-wrap"><span class="range-ic" title="Time range">${ICON.calendar}</span>
+    <div class="seg" role="group" aria-label="Time range">${RANGES.map(r => `<button data-range="${r.k}" aria-pressed="${S.range === r.k}" title="${r.t ? 'Last ' + r.t : 'Pick dates'}">${r.label}</button>`).join('')}</div></div>
+    ${S.range === 'custom' ? `<div class="custom-range"><span class="range-ic">${ICON.calendar}</span><label>From <input type="datetime-local" id="customStart" value="${toLocal(c.start)}"></label><label>To <input type="datetime-local" id="customEnd" value="${toLocal(c.end)}"></label><button class="btn primary sm" id="customApply">Apply</button></div>` : ''}`;
 }
 
 /* ================= status & alerts ================= */
@@ -356,7 +408,7 @@ function statusOf(d) {
   if (m <= S.rules.offlineMin) return { k: 'stale', label: 'Delayed' };
   return { k: 'off', label: 'Offline' };
 }
-function pill(st) { return `<span class="pill ${st.k}"><span class="dot"></span>${esc(st.label)}</span>`; }
+function pill(st) { return `<span class="pill ${st.k}">${st.k === 'off' ? ICON.wifiOff : ICON.wifi}${esc(st.label)}</span>`; }
 function ruleFor(f) { return S.rules.fields[f.name] || null; }
 function breach(f, v) {
   if (CLIENT) return null;
@@ -401,8 +453,9 @@ const thresholdPlugin = {
     const { ctx, chartArea: { left, right, top, bottom }, scales: { y } } = chart;
     const col = css('--safe');
     ctx.save();
-    // shade the safe band when both limits are set
-    if (lines.length === 2) {
+    // shade the safe band when both limits are set and at least one of them is on screen
+    const onScreen = l => { const py = y.getPixelForValue(l.y); return py >= top - 1 && py <= bottom + 1; };
+    if (lines.length === 2 && lines.some(onScreen)) {
       const a = Math.max(top, Math.min(bottom, y.getPixelForValue(lines[0].y)));
       const b = Math.max(top, Math.min(bottom, y.getPixelForValue(lines[1].y)));
       ctx.fillStyle = hexA(col.length === 7 ? col : '#5de6ff', 0.06);
@@ -413,7 +466,7 @@ const thresholdPlugin = {
       if (py < top - 1 || py > bottom + 1) continue;
       ctx.strokeStyle = col; ctx.globalAlpha = 0.8; ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
       ctx.beginPath(); ctx.moveTo(left, py); ctx.lineTo(right, py); ctx.stroke();
-      ctx.globalAlpha = 1; ctx.setLineDash([]); ctx.fillStyle = col; ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+      ctx.globalAlpha = 1; ctx.setLineDash([]); ctx.fillStyle = col; ctx.font = '600 10.5px "JetBrains Mono", monospace';
       ctx.textAlign = 'left'; ctx.fillText(l.label.toUpperCase(), left + 6, py - 5);
     }
     ctx.restore();
@@ -427,7 +480,8 @@ function tickLabel(ms, spanH) {
 /**
  * series: [{label, color, data:[{x,y}]}]
  */
-function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = false, thresholds = [], xmin, xmax, area = true }) {
+if (window.Chart) { Chart.defaults.font.family = 'Inter, system-ui, sans-serif'; }
+function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = false, thresholds = [], xmin, xmax, area = true, fillTo = 'start', signed = false }) {
   const tc = css('--text-secondary'), grid = css('--grid'), surf = css('--surface-1');
   const ch = new Chart(canvas, {
     type: 'line',
@@ -435,7 +489,7 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
       datasets: series.map(s => ({
         label: s.label, data: s.data, borderColor: s.color,
         // soft gradient fill under each line
-        fill: area ? 'start' : false,
+        fill: area ? fillTo : false,
         backgroundColor: ctx => {
           const a = ctx.chart.chartArea; if (!a) return 'transparent';
           const g = ctx.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
@@ -458,7 +512,7 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
         zoom: compact ? false : {
           // drag a box with the mouse to zoom into that area; pinch on touch screens
           zoom: {
-            drag: { enabled: true, threshold: 8, backgroundColor: 'rgba(37,125,224,0.12)', borderColor: css('--accent'), borderWidth: 1 },
+            drag: { enabled: true, threshold: 8, backgroundColor: 'rgba(34,211,238,0.10)', borderColor: css('--accent'), borderWidth: 1 },
             pinch: { enabled: true },
             mode: 'xy',
             onZoomComplete: ({ chart }) => zoomUi(chart),
@@ -470,7 +524,7 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
           borderColor: css('--border'), borderWidth: 1, padding: 10, boxPadding: 4, usePointStyle: true,
           callbacks: {
             title: items => items.length ? fmtTime(items[0].parsed.x) : '',
-            label: it => ` ${it.dataset.label}: ${fmt(it.parsed.y, dec)}${unit ? (unit === '%' ? '%' : ' ' + unit) : ''}`,
+            label: it => ` ${it.dataset.label}: ${signed && it.parsed.y > 0 ? '+' : ''}${fmt(it.parsed.y, dec)}${unit ? (unit === '%' ? '%' : ' ' + unit) : ''}`,
           },
         },
       },
@@ -481,9 +535,9 @@ function lineChart(canvas, { series, unit = '', dec = 2, spanH = 24, compact = f
           ticks: { color: tc, maxTicksLimit: 6, maxRotation: 0, font: { size: 11 }, callback(v) { const s = (this.max - this.min) / 3600e3; return tickLabel(v, isFinite(s) && s > 0 ? s : spanH); } },
         },
         y: {
-          display: !compact, grace: '8%',
+          display: !compact, grace: '8%', ...(fillTo === 'origin' ? { suggestedMin: 0, suggestedMax: 0 } : {}),
           grid: { color: grid, drawTicks: false }, border: { display: false },
-          ticks: { color: tc, padding: 6, maxTicksLimit: 6, font: { size: 11 }, callback: v => `${Number(v).toLocaleString(undefined, { maximumFractionDigits: dec })}${unit === '°C' ? '°' : ''}` },
+          ticks: { color: tc, padding: 6, maxTicksLimit: 6, font: { size: 11 }, callback: v => `${signed && v > 0 ? '+' : ''}${Number(v).toLocaleString(undefined, { maximumFractionDigits: dec })}${unit === '°C' ? '°' : ''}` },
         },
       },
     },
@@ -534,6 +588,7 @@ function statsOf(points) {
   return { min, max, avg: sum / points.length, first: points[0], last: points[points.length - 1], n: points.length };
 }
 function thresholdLines(f) {
+  if (CLIENT || !f) return [];   // alert limits are an admin tool
   const r = ruleFor(f); const out = [];
   if (r?.min != null && r.min !== '') out.push({ y: Number(r.min), label: `Safe min ${r.min}` });
   if (r?.max != null && r.max !== '') out.push({ y: Number(r.max), label: `Safe max ${r.max}` });
@@ -581,33 +636,22 @@ function renderNav(route) {
   const devLinks = S.devices.map(d => {
     const st = statusOf(d);
     const active = route.page === 'device' && route.id === d.id;
-    return `<a href="#/device/${d.id}" class="${active ? 'active' : ''}" title="${esc(d.name)} — ${st.label}"><span class="dot ${st.k}"></span><span class="grow">${esc(d.name)}</span></a>`;
+    return `<a href="#/device/${d.id}" class="${active ? 'active' : ''}" title="${esc(d.name)} — ${st.label}"><span class="dot ${st.k}"></span>${esc(d.name)}</a>`;
   }).join('');
   $('#nav').innerHTML = `
-    <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
-    <a href="#/assistant" class="${route.page === 'assistant' ? 'active' : ''}">${AI_ICON.spark}<span class="grow">Assistant</span><span class="nav-new">AI</span></a>
-    <a href="#/alerts" class="${route.page === 'alerts' ? 'active' : ''}">${ICON.bell}<span class="grow">Alerts</span>${alerts.length ? `<span class="badge ${crit ? '' : 'warn'}">${alerts.length}</span>` : ''}</a>
-    <a href="#/export" class="${route.page === 'export' ? 'active' : ''}">${ICON.download}<span class="grow">Export data</span></a>
-    <a href="#/manage" class="${route.page === 'manage' ? 'active' : ''}">${ICON.gear}<span class="grow">Manage devices</span>${isAuthed() ? '' : `<span class="nav-lock" title="Sign-in required">${ICON.lock}</span>`}</a>
-    <div class="nav-label">Devices (${S.devices.length})</div>
-    ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No devices yet' : 'Loading…'}</div>`}`;
-  $('#sidebarFoot').innerHTML = signOutHtml() + `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
-  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">V</span><span class="user-name">vraj</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
-  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as vraj — manage devices' : 'Sign in to manage devices';
+    <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">Overview</a>
+    ${devLinks}
+    <a href="#/assistant" class="${route.page === 'assistant' ? 'active' : ''}">Assistant<span class="nav-new">AI</span></a>
+    <a href="#/alerts" class="${route.page === 'alerts' ? 'active' : ''}">Alerts${alerts.length ? `<span class="badge ${crit ? '' : 'warn'}">${alerts.length}</span>` : ''}</a>`;
+  $('#topExtra').innerHTML = `${livePill()}
+    <a class="btn sm compact" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.eye}<span class="lbl">Client view</span></a>
+    <a class="btn sm ${route.page === 'export' ? 'on' : ''}" href="#/export" title="Export data">${ICON.download}<span class="lbl">Export</span></a>`;
+  $('#topUser').innerHTML = `<a class="btn sm ${route.page === 'manage' ? 'on' : ''}" href="#/manage" title="Add or remove devices">${ICON.devices}<span class="lbl">Devices</span></a>${signOutHtml()}`;
 }
-function renderRangeSeg(route) {
-  const show = route.page === 'overview' || route.page === 'device';
-  $('#rangeSeg').parentElement.style.display = show ? '' : 'none';
-  $('#rangeSeg').innerHTML = RANGES.map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
-  $('#customRange').hidden = !(show && S.range === 'custom');
-  if (S.range === 'custom') {
-    const toLocal = ms => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
-    const c = S.custom || { start: Date.now() - 86400e3, end: Date.now() };
-    $('#customStart').value = toLocal(c.start); $('#customEnd').value = toLocal(c.end);
-  }
-}
+/** Page title in the browser tab (the top bar replaces the old breadcrumbs). */
 function crumbs(parts) {
-  $('#crumbs').innerHTML = parts.map((p, i) => i === parts.length - 1 ? `<span class="cur">${esc(p.t)}</span>` : `<a href="${p.h}">${esc(p.t)}</a><span class="sep">/</span>`).join('');
+  const last = parts[parts.length - 1];
+  document.title = `${last && last.t !== 'Overview' ? last.t + ' · ' : ''}Kitchen Monitoring${CLIENT ? ' · Client portal' : ''}`;
 }
 
 /* ================= routing ================= */
@@ -622,7 +666,8 @@ let renderSeq = 0;
 async function render({ soft = false } = {}) {
   const route = parseRoute();
   const seq = ++renderSeq;
-  renderNav(route); renderRangeSeg(route);
+  renderNav(route);
+  $('#themeBtn').innerHTML = isDark() ? ICON.sun : ICON.moon;
   const view = $('#view');
   const scroll = window.scrollY;
   if (!S.loaded) {
@@ -650,14 +695,49 @@ async function render({ soft = false } = {}) {
   }
 }
 function skeleton() {
-  return `<div class="grid kpis">${'<div class="card kpi"><div class="skeleton" style="height:14px;width:60%"></div><div class="skeleton" style="height:28px;width:40%;margin-top:10px"></div></div>'.repeat(4)}</div>
-  <div class="grid devices" style="margin-top:16px">${'<div class="card" style="height:320px;padding:16px"><div class="skeleton" style="height:100%"></div></div>'.repeat(2)}</div>`;
+  return `<div class="skeleton" style="height:34px;width:240px;margin:6px 0 26px"></div>
+  <div class="ktiles">${'<div class="card ktile"><div class="skeleton" style="height:12px;width:50%"></div><div class="skeleton" style="height:30px;width:40%;margin-top:12px"></div></div>'.repeat(4)}</div>
+  <div class="grid devices" style="margin-top:18px">${'<div class="card" style="height:380px;padding:18px"><div class="skeleton" style="height:100%"></div></div>'.repeat(2)}</div>`;
 }
 function errorBlock(msg) {
   return `<div class="card"><div class="empty"><div class="big">Couldn't load sensor data</div><div>${esc(msg)}</div><div style="margin-top:12px"><button class="btn" onclick="refreshNow()">Try again</button></div></div></div>`;
 }
 
 /* ================= views: overview ================= */
+const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
+const clampPct = x => Math.max(0, Math.min(100, x || 0)).toFixed(1);
+/** LPG-style KPI tile: mono label, big mono value, short note, thin progress bar. */
+function ktile(label, value, unit, sub, pct, color, cls = '') {
+  return `<div class="card ktile ${cls}"><div class="k-lbl">${label}</div><div class="k-val">${value}${unit ? `<small>${unit}</small>` : ''}</div><div class="k-sub">${sub}</div><div class="k-bar"><i style="width:${clampPct(pct)}%;background:${color}"></i></div></div>`;
+}
+/** Plain-language observations for the Insights panel. */
+function insightsFor(devs, byId, w) {
+  const out = [];
+  const r = RANGES.find(x => x.k === S.range && x.h);
+  const per = w.custom || !r ? 'the selected period' : `the last ${r.t}`;
+  for (const d of devs) {
+    if (d.error) continue;
+    const st = statusOf(d);
+    if (st.k === 'off' && d.lastTs) { out.push({ ic: ICON.wifiOff, cls: 'warn', t: `<b>${esc(d.name)}</b> has not reported for ${ago(d.lastTs).replace(' ago', '')} — check its power and Wi-Fi.` }); continue; }
+    const { inside, outside } = tempPair(d);
+    const vi = inside && d.last ? num(d.last[inside.key]) : null, vo = outside && d.last ? num(d.last[outside.key]) : null;
+    if (vi != null && vo != null) out.push({ ic: ICON.thermo, t: `<b>${esc(d.name)}</b> is ${fmt(vi, 1)} °C inside — <b>${vi - vo >= 0 ? '+' : '−'}${fmt(Math.abs(vi - vo), 1)} °C</b> compared with outside.` });
+    else if (inside && d.last && vi == null) out.push({ ic: ICON.warn, cls: 'warn', t: `<b>${esc(d.name)}</b>: the inside probe sent no value in the latest reading — check the probe.` });
+    const pts = inside ? realPts(seriesOf(byId[d.id] || [], inside.key)) : [];
+    const s = statsOf(pts);
+    if (s && s.max.y >= 60) {
+      const hot = pts.filter(p => p.y >= HOT_HOLD).length / pts.length * 100;
+      out.push({ ic: ICON.flame, t: `<b>${esc(d.name)}</b> peaked at <b>${fmt(s.max.y, 1)} °C</b> inside (${fmtShort(s.max.x)}); ${Math.round(hot)}% of readings in ${per} were at or above ${HOT_HOLD} °C.` });
+    } else if (s) out.push({ ic: ICON.trend, t: `<b>${esc(d.name)}</b> stayed between ${fmt(s.min.y, 1)} and ${fmt(s.max.y, 1)} °C inside over ${per} — no cooking or hot-holding seen.` });
+  }
+  const bats = devs.map(d => { const f = d.fields.find(x => kindOf(x) === 'battery'); return f && d.last && num(d.last[f.key]) != null ? { d, f, v: num(d.last[f.key]) } : null; }).filter(Boolean);
+  if (bats.length) {
+    const lo = bats.sort((a, b) => a.v - b.v)[0];
+    out.push({ ic: kindIcon(lo.f, lo.v), cls: lo.v < 20 ? 'warn' : '', t: lo.v < 20 ? `<b>${esc(lo.d.name)}</b> battery is at <b>${fmt(lo.v, 0)}%</b> — charge or replace it soon.` : `Lowest battery: <b>${esc(lo.d.name)}</b> at ${fmt(lo.v, 0)}%.` });
+  }
+  return out.slice(0, 6);
+}
+
 async function overviewView(seq) {
   crumbs([{ t: 'Overview' }]);
   const devs = S.devices;
@@ -666,8 +746,7 @@ async function overviewView(seq) {
   const alerts = activeAlerts();
   const newest = Math.max(0, ...devs.map(d => d.lastTs || 0));
   const totalEntries = devs.reduce((s, d) => s + (d.lastEntryId || 0), 0);
-  const anchor = newest || Date.now();
-  const w = windowFor(anchor);
+  const w = windowFor(newest || Date.now());
   const agg = autoAgg(w.end - w.start);
 
   // fetch range data for all devices in parallel
@@ -678,47 +757,42 @@ async function overviewView(seq) {
   // all field names across devices (verbatim), in channel order
   const allFields = [];
   devs.forEach(d => d.fields.forEach(f => { if (!allFields.find(x => x.name === f.name)) allFields.push(f); }));
-  if (!S.compareField || !allFields.find(f => f.name === S.compareField)) S.compareField = allFields[0]?.name || null;
+  if (!S.compareField || !allFields.find(f => f.name === S.compareField)) S.compareField = (allFields.find(isInside) || allFields[0])?.name || null;
   const cmpField = allFields.find(f => f.name === S.compareField);
 
-  const banner = !CLIENT && counts.off && newest ? `<div class="banner offline">${ICON.warn}<span class="grow"><b>${counts.off} of ${devs.length} devices offline.</b> Newest reading was ${ago(newest)}.</span><a class="btn sm" href="#/alerts">View alerts</a></div>` : '';
-
-  const onCls = CLIENT ? '' : counts.live === devs.length ? 'good' : counts.off ? 'crit' : 'warn';
-  const alCls = alerts.length ? (alerts.some(a => a.sev === 'crit') ? 'crit' : 'warn') : 'good';
-  const kpis = `
-  <div class="grid kpis">
-    <div class="card kpi ${onCls}"><div class="label"><span class="kpi-icon ${onCls}">${ICON.chip}</span>Devices online</div>
-      <div class="value num">${counts.live}<small>/ ${devs.length}</small></div>
-      <div class="foot">${counts.stale} delayed · ${counts.off} offline</div></div>
-    ${CLIENT ? `<div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.pot}</span>Vessels monitored</div>
-      <div class="value num">${devs.length}</div>
-      <div class="foot">Inside &amp; outside temperature</div></div>` : `<div class="card kpi ${alCls}"><div class="label"><span class="kpi-icon ${alCls}">${ICON.bell}</span>Active alerts</div>
-      <div class="value num">${alerts.length}</div>
-      <div class="foot">${alerts.length ? `<a href="#/alerts">Review alerts →</a>` : 'All readings within limits'}</div></div>`}
-    <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.clock}</span>Last reading</div>
-      <div class="value num">${newest ? ago(newest) : '—'}</div>
-      <div class="foot">${newest ? fmtTime(newest) : 'No data yet'}</div></div>
-    <div class="card kpi"><div class="label"><span class="kpi-icon">${ICON.wave}</span>Total readings</div>
-      <div class="value num">${totalEntries.toLocaleString()}</div>
-      <div class="foot">Across ${devs.length} devices</div></div>
+  // ---- KPI tiles + insights ----
+  const now = devs.map(d => { const { inside, outside } = tempPair(d); const vi = inside && d.last ? num(d.last[inside.key]) : null, vo = outside && d.last ? num(d.last[outside.key]) : null; return { d, vi, diff: vi != null && vo != null ? vi - vo : null }; });
+  const hottest = now.filter(x => x.vi != null).sort((a, b) => b.vi - a.vi)[0];
+  const widest = now.filter(x => x.diff != null).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff))[0];
+  const crit = alerts.some(a => a.sev === 'crit');
+  const tiles = `<div class="ktiles">
+    ${ktile('Vessels online', counts.live, `/ ${devs.length}`, `${counts.stale} delayed · ${counts.off} offline`, devs.length ? counts.live / devs.length * 100 : 0, 'var(--good)')}
+    ${ktile('Hottest inside', hottest ? fmt(hottest.vi, 1) : '—', hottest ? '°C' : '', hottest ? `${esc(hottest.d.name)} · ${ago(hottest.d.lastTs)}` : 'No inside reading yet', hottest ? hottest.vi : 0, C_IN())}
+    ${ktile('Largest difference', widest ? `${widest.diff >= 0 ? '+' : '−'}${fmt(Math.abs(widest.diff), 1)}` : '—', widest ? '°C' : '', widest ? `${esc(widest.d.name)} · inside − outside` : 'Needs both probes reading', widest ? Math.abs(widest.diff) / 60 * 100 : 0, C_DIFF())}
+    ${CLIENT ? ktile('Readings logged', totalEntries.toLocaleString(), '', 'About every 30 seconds', 100, C_OUT())
+      : ktile('Active alerts', alerts.length, '', alerts.length ? '<a href="#/alerts">Review alerts →</a>' : 'All readings within limits', alerts.length ? 100 : 0, crit ? 'var(--crit)' : 'var(--warn)', alerts.length ? 'attn' : '')}
   </div>`;
+  const ins = insightsFor(devs, byId, w);
+  const insights = `<div class="card insights"><h3>Insights</h3>${ins.length ? ins.map(i => `<div class="insight ${i.cls || ''}"><span class="ic">${i.ic}</span><span>${i.t}</span></div>`).join('') : '<div class="faint" style="padding:8px 2px">Insights appear once readings arrive.</div>'}</div>`;
+
+  const banners = CLIENT ? '' : alerts.slice(0, 6).map(a => `<div class="abanner ${a.sev}">${a.sev === 'crit' ? ICON.crit : ICON.warn}<span class="grow"><b>${esc(a.title)}</b> — ${esc(a.desc)}</span><a class="btn sm" href="#/device/${a.d.id}">Open vessel</a></div>`).join('')
+    + (alerts.length > 6 ? `<a class="more-alerts" href="#/alerts">+ ${alerts.length - 6} more alerts</a>` : '');
 
   const cards = devs.map(d => deviceCard(d, byId[d.id])).join('');
 
-  const cmpSelect = `<select id="cmpField" aria-label="Field to compare">${allFields.map(f => `<option ${f.name === S.compareField ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>`;
+  const cmpSelect = `<select id="cmpField" aria-label="Reading to compare">${allFields.map(f => `<option ${f.name === S.compareField ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select>`;
   const compare = cmpField ? `
-  <div class="section-title"><h2>Compare devices</h2>${cmpSelect}</div>
-  <div class="card chart-card">
-    <div class="card-head"><div><h3>${esc(cmpField.name)}${unitTag(cmpField)}</h3><div class="meta">${esc(rangeText(w))} · ${aggLabel(agg)}</div></div>
-      <div class="tools">${CLIENT ? '' : `<button class="btn sm ghost" id="cmpDl" title="Download this comparison as CSV">${ICON.download} CSV</button>`}</div></div>
+  <div class="card chart-card" style="margin-top:22px">
+    <div class="card-head"><div><h3>${ICON.chart} Compare vessels</h3><div class="meta">${esc(cmpField.name)} · ${ICON.calendar} ${esc(rangeText(w))} · ${aggLabel(agg)}</div></div>
+      <div class="tools">${cmpSelect}${CLIENT ? '' : `<button class="btn sm" id="cmpDl" title="Download this comparison as CSV">${ICON.download} CSV</button>`}</div></div>
     <div class="legend">${devs.map((d, i) => `<span><i style="background:${palette(i)}"></i>${esc(d.name)}</span>`).join('')}</div>
-    <div class="chart-box"><canvas id="cmpChart" role="img" aria-label="Comparison of ${esc(cmpField.name)} across devices"></canvas></div>
+    <div class="chart-box"><canvas id="cmpChart" role="img" aria-label="Comparison of ${esc(cmpField.name)} across vessels"></canvas></div>
   </div>` : '';
 
   const table = `
-  <div class="section-title"><h2>Device list</h2><span class="faint" style="font-size:12.5px">Latest value of every field</span></div>
+  <div class="section-title"><h2>Vessel list</h2><span class="faint">Latest value of every reading</span></div>
   <div class="card"><div class="table-wrap"><table>
-    <thead><tr><th>Device</th><th class="l">Status</th><th class="l">Last seen</th>${allFields.map(f => `<th>${esc(f.name)}</th>`).join('')}<th></th></tr></thead>
+    <thead><tr><th>Vessel</th><th class="l">Status</th><th class="l">Last seen</th>${allFields.map(f => `<th>${esc(f.name)}</th>`).join('')}<th></th></tr></thead>
     <tbody>${devs.map(d => {
       const st = statusOf(d);
       return `<tr><td><a href="#/device/${d.id}"><b>${esc(d.name)}</b></a></td>
@@ -728,18 +802,21 @@ async function overviewView(seq) {
     }).join('')}</tbody></table></div></div>`;
 
   const html = `
-  <section class="hero">
+  <section class="greet">
     <div>
-      <div class="eyebrow">${CLIENT ? 'Live temperature monitoring' : 'Fleet overview'}</div>
-      <h1>Kitchen Monitoring</h1>
-      <div class="sub"><span class="inline-ic">${ICON.pot}${devs.length} devices</span><span class="inline-ic">${ICON.calendar}${esc(rangeText(w))}</span></div>
-      ${CLIENT ? '' : `<div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a><a class="btn ghost" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.ext} Client view</a></div>`}
+      <div class="eyebrow">Overview</div>
+      <h1>${greeting()}</h1>
+      <div class="greet-sub">${ICON.clock}<span>Last reading ${newest ? `${ago(newest)} (${fmtLong(newest)})` : '—'} · checks every 30 s</span></div>
     </div>
-    <div class="clock-card"><div class="clock" id="heroClock" aria-live="off">--:--:--<small>--</small></div></div>
+    ${CLIENT ? '' : `<button class="btn" id="ovAdd">${ICON.plus} Add device</button>`}
   </section>
-  ${banner}${kpis}
-  <div class="section-title"><h2>Devices</h2>${CLIENT ? '' : `<button class="btn sm" id="ovAdd">${ICON.plus} Add device</button>`}</div>
-  ${devs.length ? `<div class="grid devices">${cards}</div>` : `<div class="card"><div class="empty"><div class="big">${ICON.pot} No devices yet</div><div>Add a device to start monitoring.</div></div></div>`}
+  <div class="toolbar">
+    <div class="summary"><b>${devs.length} vessel${devs.length === 1 ? '' : 's'}</b> · <span class="ok">${counts.live} online</span>${counts.stale ? ` · ${counts.stale} delayed` : ''}${counts.off ? ` · ${counts.off} offline` : ''}${CLIENT ? '' : ` · ${alerts.length ? `<a class="warn" href="#/alerts">${alerts.length} alert${alerts.length === 1 ? '' : 's'}</a>` : '0 alerts'}`}</div>
+    ${rangeBar()}
+  </div>
+  <div class="ov-top">${tiles}${insights}</div>
+  ${banners ? `<div class="banners">${banners}</div>` : ''}
+  ${devs.length ? `<div class="grid devices">${cards}</div>` : `<div class="card"><div class="empty"><div class="big">${ICON.pot} No vessels yet</div><div>Add a device to start monitoring.</div></div></div>`}
   ${compare}
   ${table}`;
 
@@ -752,13 +829,13 @@ async function overviewView(seq) {
         const tf = sparkFields(d);
         if (!rows.length) { cv.parentElement.innerHTML = `<div class="empty-chart">No readings in this period</div>`; return; }
         const w2 = windowFor(d.lastTs);
-        lineChart(cv, { series: tf.map(f => ({ label: f.name, color: palette(f.ci), data: seriesOf(rows, f.key) })), unit: tf[0]?.unit, dec: tf[0]?.dec, spanH: (w2.end - w2.start) / 3600e3, xmin: w2.start, xmax: w2.end });
+        lineChart(cv, { series: tf.map(f => ({ label: f.name, color: fcolor(f), data: seriesOf(rows, f.key) })), unit: tf[0]?.unit, dec: tf[0]?.dec, spanH: (w2.end - w2.start) / 3600e3, xmin: w2.start, xmax: w2.end, compact: true });
       });
       if (cmpField) {
         const series = devs.map((d, i) => { const f = d.fields.find(x => x.name === cmpField.name); return { label: d.name, color: palette(i), data: f ? seriesOf(byId[d.id] || [], f.key) : [] }; });
         const cv = $('#cmpChart');
         if (series.every(s => !s.data.length)) cv.parentElement.innerHTML = `<div class="empty-chart">No readings in this period</div>`;
-        else lineChart(cv, { series, unit: cmpField.unit, dec: cmpField.dec, spanH: (w.end - w.start) / 3600e3, thresholds: thresholdLines(cmpField) });
+        else lineChart(cv, { series, unit: cmpField.unit, dec: cmpField.dec, spanH: (w.end - w.start) / 3600e3, thresholds: thresholdLines(cmpField), area: false });
         $('#cmpField').onchange = e => { S.compareField = e.target.value; lsSet('vm.compareField', S.compareField); render({ soft: true }); };
         if ($('#cmpDl')) $('#cmpDl').onclick = () => {
           const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -773,43 +850,61 @@ async function overviewView(seq) {
   };
 }
 function sparkFields(d) {
-  // prefer the temperature fields; fall back to the first field
-  const t = d.fields.filter(f => /^temp/i.test(f.name));
-  return t.length ? t : d.fields.slice(0, 1);
+  // inside + outside temperature (inside first); fall back to the first field
+  const { inside, outside, temps } = tempPair(d);
+  if (inside && outside) return [inside, outside];
+  return temps.length ? temps : d.fields.slice(0, 1);
 }
+/** Vessel card (LPG cylinder-card layout): vessel graphic + inside temperature, six reading tiles, mini trend. */
 function deviceCard(d, rows) {
   const st = statusOf(d);
-  if (d.error) return `<div class="card dcard"><div class="head"><div><h3>${esc(d.name)}</h3></div>${pill(st)}</div><div class="empty">${esc(d.error)}</div></div>`;
-  const tf = sparkFields(d);
-  const val = f => d.last ? num(d.last[f.key]) : null;
-  const temps = d.fields.filter(f => kindOf(f) === 'temp');
+  if (d.error) return `<article class="card vcard"><div class="vc-head"><div><h3>${esc(d.name)}</h3><div class="vc-sub">Data unavailable</div></div>${pill(st)}</div><div class="empty">${esc(d.error)}</div></article>`;
+  const val = f => f && d.last ? num(d.last[f.key]) : null;
+  const { inside, outside, temps } = tempPair(d);
+  const main = inside || temps[0] || null;
+  const vi = val(main), vo = outside && outside !== main ? val(outside) : null;
+  const diff = inside && outside && val(inside) != null && val(outside) != null ? val(inside) - val(outside) : null;
   const others = d.fields.filter(f => kindOf(f) !== 'temp');
-  let delta = '';
-  if (temps.length === 2 && val(temps[0]) != null && val(temps[1]) != null) {
-    const dv = val(temps[1]) - val(temps[0]);
-    delta = `<span class="delta-pill" title="${esc(temps[1].name)} minus ${esc(temps[0].name)}">Δ ${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv), 2)} ${esc(temps[0].unit)}</span>`;
-  }
-  const gaugeBlock = f => {
-    const v = val(f), b = breach(f, v);
-    return `<div class="gauge-wrap">${gaugeSvg(v, f, 0, 50)}<div class="gauge-label ${b ? 'alert' : ''}"><span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</div></div>`;
+  const sig = others.find(f => kindOf(f) === 'signal'), bat = others.find(f => kindOf(f) === 'battery');
+  const breaches = d.fields.filter(f => breach(f, val(f)));
+  const bits = [st.k === 'live' ? 'sending data' : d.lastTs ? `last data ${ago(d.lastTs)}` : 'no data yet'];
+  if (sig && val(sig) != null) bits.push(`Wi-Fi ${fmt(val(sig), 0)} dBm`);
+  if (bat && val(bat) != null) bits.push(`battery ${fmt(val(bat), 0)}%`);
+  const hcls = st.k !== 'live' ? 'muted' : breaches.length ? 'warn' : 'good';
+  const lead = st.k === 'off' ? 'Vessel offline' : st.k === 'stale' ? 'Vessel delayed' : breaches.length ? `Check ${breaches.map(shortName).join(', ')}` : 'Vessel healthy';
+  const mini = (label, v, color, dec, f, signed = false) => {
+    const b = f && breach(f, v);
+    return `<div class="mini ${b ? 'alert' : ''}" ${color ? `style="--c:${color}"` : ''}><b>${v == null ? '—' : (signed ? (v >= 0 ? '+' : '−') + fmt(Math.abs(v), dec) : fmt(v, dec))}</b><span>${esc(label)}</span></div>`;
   };
+  const minis = [];
+  if (outside && outside !== main) minis.push(mini('Outside °C', vo, C_OUT(), 1, outside));
+  if (inside && outside) minis.push(mini('Difference °C', diff, C_DIFF(), 1, null, true));
+  temps.filter(f => f !== main && f !== outside).forEach(f => minis.push(mini(shortName(f), val(f), fcolor(f), 1, f)));
+  others.forEach(f => minis.push(mini(shortName(f), val(f), '', f.dec, f)));
+  const tf = sparkFields(d);
   return `
-  <article class="card dcard ${st.k === 'off' ? 'is-off' : ''}">
-    <div class="head">
-      <div class="dev-title"><span class="dev-ic">${ICON.pot}</span><div><h3><a href="#/device/${d.id}">${esc(d.name)}</a></h3><div class="meta inline-ic">${ICON.clock}Updated ${ago(d.lastTs)}</div></div></div>
-      ${pill(st)}
+  <article class="card vcard ${st.k === 'off' ? 'is-off' : ''} ${breaches.length ? 'attn' : ''}">
+    <div class="vc-head">
+      <div><h3><a href="#/device/${d.id}">${esc(d.name)}</a></h3><div class="vc-sub">Kitchen vessel · ${d.fields.length} sensors · ${(d.lastEntryId || 0).toLocaleString()} readings</div></div>
+      <div class="vc-tags">${breaches.length ? `<span class="pill stale">${ICON.warn}Check</span>` : ''}${pill(st)}</div>
     </div>
-    ${temps.length ? `<div class="gauges">${temps.length === 2 ? gaugeBlock(temps[0]) + delta + gaugeBlock(temps[1]) : temps.map(gaugeBlock).join('')}</div>` : ''}
-    <div class="chips">
-      ${others.map(f => { const v = val(f), b = breach(f, v), k = kindOf(f); return `<div class="chip ${b ? 'alert' : ''}" style="--c:${KIND_COLOR[k]}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><span class="ic">${kindIcon(f, v)}</span><div class="tx"><div class="nm">${esc(f.name)}</div><div class="vl">${fmtVal(v, f)}</div></div></div>`; }).join('')}
+    <div class="vc-health ${hcls}">${esc(lead)} · ${bits.join(' · ')}</div>
+    <div class="vc-body">
+      <div class="vessel-box">${vesselArt(vi)}</div>
+      <div class="vc-main">
+        <div class="vc-lbl">${main ? esc(main.name) : 'Temperature'}</div>
+        <div class="vc-big" style="--c:${main ? fcolor(main) : 'inherit'}">${vi == null ? '<span class="na">No reading</span>' : `${fmt(vi, 1)}<small>°C</small>`}${vo != null ? `<span class="of">/ outside ${fmt(vo, 1)} °C</span>` : ''}</div>
+        <div class="k-bar"><i style="width:${clampPct(vi)}%;background:${C_IN()}"></i></div>
+        <div class="minis">${minis.join('')}</div>
+      </div>
     </div>
-    <div class="spark-wrap">
-      <div class="legend" style="padding:0 0 4px">${tf.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>
-      <div class="spark"><canvas id="spark-${d.id}" role="img" aria-label="${esc(d.name)} trend"></canvas></div>
+    <div class="vc-spark">
+      <div class="legend">${tf.map(f => `<span><i style="background:${fcolor(f)}"></i>${esc(f.name)}</span>`).join('')}</div>
+      <div class="spark"><canvas id="spark-${d.id}" role="img" aria-label="${esc(d.name)} temperature trend"></canvas></div>
     </div>
-    <div class="foot">
-      <span class="faint" style="font-size:12px">${rows ? rows.length.toLocaleString() : 0} points in range</span>
-      <span style="display:flex;gap:6px">${CLIENT ? '' : `<button class="btn sm" data-dl="${d.id}">${ICON.download} CSV</button>`}<a class="btn sm primary" href="#/device/${d.id}">Open dashboard</a></span>
+    <div class="vc-foot">
+      <span class="btns"><a class="btn sm" href="#/device/${d.id}">${ICON.chart} Open vessel</a>${CLIENT ? '' : `<button class="btn sm" data-dl="${d.id}">${ICON.download} CSV</button>`}</span>
+      <span class="faint inline-ic" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ICON.clock}Updated ${ago(d.lastTs)}</span>
     </div>
   </article>`;
 }
@@ -817,17 +912,16 @@ function deviceCard(d, rows) {
 /* ================= views: device ================= */
 async function deviceView(route, seq) {
   const d = deviceById(route.id);
-  if (!d) { crumbs([{ t: 'Overview', h: '#/' }, { t: 'Not found' }]); return `<div class="card"><div class="empty"><div class="big">Device not found</div><a href="#/">Back to overview</a></div></div>`; }
+  if (!d) { crumbs([{ t: 'Not found' }]); return `<div class="card"><div class="empty"><div class="big">Vessel not found</div><a href="#/">Back to overview</a></div></div>`; }
   crumbs([{ t: 'Overview', h: '#/' }, { t: d.name }]);
   const st = statusOf(d);
   const tab = (CLIENT ? ['dashboard', 'data'] : ['dashboard', 'data', 'export']).includes(route.tab) ? route.tab : 'dashboard';
   const head = `
   <div class="page-head">
     <div>
-      <div class="dev-title"><span class="dev-ic big">${ICON.pot}</span><div>
+      <a class="back-link" href="#/">${ICON.back} Overview</a>
       <h1>${esc(d.name)}</h1>
-      <div class="sub">${CLIENT ? '' : pill(st)}<span class="inline-ic" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ICON.clock}Updated ${ago(d.lastTs)}</span><span>·</span><span>${(d.lastEntryId || 0).toLocaleString()} readings</span></div>
-      </div></div>
+      <div class="sub">${CLIENT ? '' : pill(st)}<span class="inline-ic" title="${d.lastTs ? fmtTime(d.lastTs) : ''}">${ICON.clock}Updated ${ago(d.lastTs)}</span><span class="inline-ic">${ICON.calendar}${d.lastTs ? fmtLong(d.lastTs) : '—'}</span><span class="inline-ic">${ICON.wave}${(d.lastEntryId || 0).toLocaleString()} readings</span></div>
       ${d.description ? `<div class="muted" style="margin-top:6px;font-size:13px">${esc(d.description)}</div>` : ''}
     </div>
     <div class="actions">
@@ -835,11 +929,14 @@ async function deviceView(route, seq) {
       <button class="btn" id="dlJson">${ICON.download} JSON</button>`}
     </div>
   </div>
-  <nav class="tabs">
-    <a href="#/device/${d.id}" class="${tab === 'dashboard' ? 'active' : ''}">Dashboard</a>
-    <a href="#/device/${d.id}/data" class="${tab === 'data' ? 'active' : ''}">Data table</a>
-    ${CLIENT ? '' : `<a href="#/device/${d.id}/export" class="${tab === 'export' ? 'active' : ''}">Export</a>`}
-  </nav>`;
+  <div class="toolbar">
+    <nav class="tabs">
+      <a href="#/device/${d.id}" class="${tab === 'dashboard' ? 'active' : ''}">Dashboard</a>
+      <a href="#/device/${d.id}/data" class="${tab === 'data' ? 'active' : ''}">Data table</a>
+      ${CLIENT ? '' : `<a href="#/device/${d.id}/export" class="${tab === 'export' ? 'active' : ''}">Export</a>`}
+    </nav>
+    ${tab === 'export' ? '' : rangeBar()}
+  </div>`;
   if (d.error) return head + `<div class="card"><div class="empty">${esc(d.error)}</div></div>`;
 
   const w = windowFor(d.lastTs);
@@ -862,109 +959,70 @@ async function deviceView(route, seq) {
   if (tab === 'data') return { html: head + dataTable(d, rows, w, agg), after() { wireHead(); wireTable(d, rows, w, agg); } };
 
   // ---- dashboard tab ----
-  const staleBanner = !CLIENT && st.k !== 'live' && d.lastTs ? `<div class="banner ${st.k === 'off' ? 'offline' : 'warn'}">${ICON.warn}<span class="grow">${esc(d.name)} has not reported since <b>${fmtTime(d.lastTs)}</b> (${ago(d.lastTs)}). Values below are the last known readings.</span></div>` : '';
-
-  // ---- hero: the inside temperature is the headline number (research: "make the inside temp the hero") ----
-  const valOf = f => d.last ? num(d.last[f.key]) : null;
-  const temps = d.fields.filter(f => kindOf(f) === 'temp');
-  const heroF = temps.find(f => /inside|inner|core/i.test(f.name)) || temps[temps.length - 1] || null;
-  const sideFs = temps.filter(f => f !== heroF);
+  const staleBanner = !CLIENT && st.k !== 'live' && d.lastTs ? `<div class="abanner warn">${ICON.warn}<span class="grow">${esc(d.name)} has not reported since <b>${fmtTime(d.lastTs)}</b> (${ago(d.lastTs)}). Values below are the last known readings.</span></div>` : '';
+  const valOf = f => f && d.last ? num(d.last[f.key]) : null;
+  const { inside, outside, temps } = tempPair(d);
+  const pair = inside && outside;
+  const tempFs = pair ? [inside, outside] : temps;
   const health = d.fields.filter(f => kindOf(f) !== 'temp');
-  let heroHtml = '';
-  if (heroF) {
-    const v = valOf(heroF), s = statsOf(realPts(seriesOf(rows, heroF.key))), b = breach(heroF, v), r = ruleFor(heroF) || {};
-    const lo = [s?.min.y, r.min].filter(x => x != null && x !== '').map(Number), hi = [s?.max.y, r.max].filter(x => x != null && x !== '').map(Number);
-    let barLo = lo.length ? Math.min(...lo) : 0, barHi = hi.length ? Math.max(...hi) : 1;
-    const pad = Math.max((barHi - barLo) * 0.15, 0.5); barLo -= pad; barHi += pad;
-    const pct = x => Math.max(0, Math.min(100, (x - barLo) / (barHi - barLo) * 100));
-    const hasBand = r.min != null && r.min !== '' && r.max != null && r.max !== '';
-    const ch = s ? s.last.y - s.first.y : null;
-    heroHtml = `
-    <div class="card hero-temp ${b ? 'alert' : ''}">
-      <div class="eyebrow-row"><span class="eyebrow">${kindIcon(heroF, v)} ${esc(heroF.name)}</span>${ch != null ? `<span class="pill neutral">${ch >= 0 ? ICON.trend : ''} ${ch >= 0 ? '+' : '−'}${fmt(Math.abs(ch), 2)} ${esc(heroF.unit)} in range</span>` : ''}</div>
-      <div class="hero-row">
-        <div class="hero-val">${v == null ? '—' : fmt(v, heroF.dec)}<span class="u">${esc(heroF.unit)}</span></div>
-        ${s ? `<div class="mma"><span>Min <b>${fmt(s.min.y, heroF.dec)}</b></span><span>Avg <b>${fmt(s.avg, heroF.dec)}</b></span><span>Max <b>${fmt(s.max.y, heroF.dec)}</b></span></div>` : ''}
-      </div>
-      ${s && v != null ? `<div class="band">
-        <div class="band-track">${hasBand ? `<span class="band-safe" style="left:${pct(Number(r.min))}%;width:${pct(Number(r.max)) - pct(Number(r.min))}%"></span>` : `<span class="band-range" style="left:${pct(s.min.y)}%;width:${pct(s.max.y) - pct(s.min.y)}%"></span>`}<span class="band-pin" style="left:${pct(v)}%"></span></div>
-        <div class="band-labels"><span>${fmt(barLo, 1)}${esc(heroF.unit)}</span><span class="band-cap">${hasBand ? `${ICON.check} Safe range ${fmt(Number(r.min), 1)}–${fmt(Number(r.max), 1)} ${esc(heroF.unit)}` : 'Range in selected period'}</span><span>${fmt(barHi, 1)}${esc(heroF.unit)}</span></div>
-      </div>` : ''}
-    </div>
-    ${sideFs.length ? `<div class="card side-temp">${sideFs.map(f => {
-      const sv = valOf(f), sb = breach(f, sv), dv = sv != null && valOf(heroF) != null ? valOf(heroF) - sv : null;
-      return `<div class="side-item ${sb ? 'alert' : ''}">
-        <span class="eyebrow cool">${kindIcon(f, sv)} ${esc(f.name)}</span>
-        <div class="side-val">${sv == null ? '—' : fmt(sv, f.dec)}<span class="u">${esc(f.unit)}</span></div>
-        ${dv != null ? `<div class="delta-box"><span>Difference (${esc(heroF.name)} − ${esc(f.name)})</span><b>${dv >= 0 ? '+' : '−'}${fmt(Math.abs(dv), 2)} ${esc(f.unit)}</b></div>` : ''}
-      </div>`;
-    }).join('')}</div>` : ''}`;
-  }
-  const healthHtml = health.length ? `<div class="health-strip">${health.map(f => {
-    const v = valOf(f), b = breach(f, v), k = kindOf(f);
-    return `<div class="chip ${b ? 'alert' : ''}" style="--c:${KIND_COLOR[k]}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><span class="ic">${kindIcon(f, v)}</span><div class="tx"><div class="nm">${esc(f.name)}</div><div class="vl">${fmtVal(v, f)}</div></div></div>`;
-  }).join('')}</div>` : '';
-  const tiles = '';
+  const vi = valOf(inside), vo = valOf(outside);
+  const diff = vi != null && vo != null ? vi - vo : null;
 
-  // chart groups: temperature fields together (same unit, one axis), every other field on its own chart
-  const tempFields = d.fields.filter(f => /^temp/i.test(f.name) && f.unit === '°C');
-  const groups = [];
-  if (tempFields.length) groups.push(tempFields);
-  d.fields.filter(f => !tempFields.includes(f)).forEach(f => groups.push([f]));
-
-  const chartCards = groups.map((g, gi) => {
-    const title = g.map(f => f.name).join(' vs ');
-    const big = gi === 0 && g.length > 1;
-    const compactG = g.length === 1 && kindOf(g[0]) !== 'temp';
-    const cs = compactG ? statsOf(realPts(seriesOf(rows, g[0].key))) : null;
-    const statRows = compactG ? '' : g.map(f => {
-      const s = statsOf(realPts(seriesOf(rows, f.key))); if (!s) return '';
-      const ch = s.last.y - s.first.y;
-      return `${g.length > 1 ? `<div style="grid-column:1/-1;padding:8px 12px 0;text-align:left;font-size:12px" class="muted"><span class="swatch" style="display:inline-block;background:${palette(f.ci)};margin-right:6px"></span>${esc(f.name)}</div>` : ''}
-        <div><b>${fmt(s.avg, f.dec)}</b><span>Average</span></div>
-        <div title="${fmtTime(s.min.x)}"><b>${fmt(s.min.y, f.dec)}</b><span>Min · ${sameDay(s.min.x, w.end) ? fmtClock(s.min.x) : fmtShort(s.min.x)}</span></div>
-        <div title="${fmtTime(s.max.x)}"><b>${fmt(s.max.y, f.dec)}</b><span>Max · ${sameDay(s.max.x, w.end) ? fmtClock(s.max.x) : fmtShort(s.max.x)}</span></div>
-        <div><b>${ch >= 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(ch), f.dec)}</b><span>Change</span></div>`;
-    }).join('');
-    let diff = '';
-    if (g.length === 2) {
-      const a = d.last ? num(d.last[g[1].key]) : null, b = d.last ? num(d.last[g[0].key]) : null;
-      if (a != null && b != null) diff = `<span class="pill neutral" title="${esc(g[1].name)} minus ${esc(g[0].name)}">Δ ${a - b >= 0 ? '+' : '−'}${fmt(Math.abs(a - b), 2)} ${esc(g[0].unit)}</span>`;
-    }
-    const cur = g.length === 1 ? valOf(g[0]) : null;
-    return `
-    <div class="card chart-card ${compactG ? 'compact' : ''}" ${big ? 'style="grid-column:1/-1"' : ''}>
-      <div class="card-head"><div><h3>${g.length === 1 ? `<span class="h-ic" style="color:${KIND_COLOR[kindOf(g[0])]}">${kindIcon(g[0], cur)}</span>` : ''}${esc(title)}${unitTag(g[0])}</h3><div class="meta">${cs ? `Min ${fmt(cs.min.y, g[0].dec)} · Max ${fmt(cs.max.y, g[0].dec)} · ${esc(rangeText(w))}` : `${ICON.calendar} ${esc(rangeText(w))} · ${aggLabel(agg)}${big ? ' · drag to zoom' : ''}`}</div></div>
-        <div class="tools">${cur != null ? `<span class="cur-val">${fmtVal(cur, g[0])}</span>` : ''}${diff}${CLIENT ? '' : `<button class="btn sm ghost" data-gdl="${g.map(f => f.key).join(',')}" data-glabel="${esc(title)}" title="Download these fields as CSV">${ICON.download}</button>`}</div></div>
-      ${g.length > 1 ? `<div class="legend">${g.map(f => `<span><i style="background:${palette(f.ci)}"></i>${esc(f.name)}</span>`).join('')}</div>` : ''}
-      <div class="chart-box ${big ? '' : compactG ? 'xs' : 'sm'}"><canvas data-group="${gi}" role="img" aria-label="${esc(title)} chart"></canvas></div>
-      ${statRows ? `<div class="stat-foot">${statRows}</div>` : ''}
+  // three equal boxes: inside · outside · difference
+  const ttile = f => {
+    const v = valOf(f), b = breach(f, v);
+    return `<div class="card ttile ${b ? 'alert' : ''}" style="--c:${fcolor(f)}">
+      <div class="t-lbl"><span class="t-ic">${ICON.thermo}</span>${esc(f.name)}</div>
+      <div class="t-val">${v == null ? '<span class="na">No reading</span>' : `${fmt(v, f.dec)}<small>${esc(f.unit)}</small>`}</div>
+      <div class="t-sub ${b ? 'crit' : ''}">${b ? `${ICON.warn}${b.dir === 'below' ? 'Below' : 'Above'} limit ${fmt(b.lim, 1)} ${esc(f.unit)}` : `${ICON.clock}Updated ${ago(d.lastTs)}`}</div>
+      <div class="k-bar"><i style="width:${clampPct(v)}%"></i></div>
     </div>`;
-  }).join('');
+  };
+  const dtile = `<div class="card ttile" style="--c:${C_DIFF()}">
+      <div class="t-lbl"><span class="t-ic">${ICON.delta}</span>Temp. difference</div>
+      <div class="t-val">${diff == null ? '<span class="na">Needs both probes</span>' : `${diff >= 0 ? '+' : '−'}${fmt(Math.abs(diff), 2)}<small>°C</small>`}</div>
+      <div class="t-sub">${ICON.thermo}Inside − outside</div>
+      <div class="k-bar"><i style="width:${diff == null ? 0 : clampPct(Math.abs(diff) / 60 * 100)}%"></i></div>
+    </div>`;
+  const tempTiles = tempFs.length ? `<div class="temp3">${tempFs.map(ttile).join('')}${pair ? dtile : ''}</div>` : '';
 
-  const html = head + staleBanner + `
-    ${heroHtml ? `<div class="hero-grid ${sideFs.length ? '' : 'single'}">${heroHtml}</div>` : ''}
-    ${healthHtml}${tiles}
-    <div class="section-title"><h2>Trends</h2><span class="faint" style="font-size:12.5px">${rows.length.toLocaleString()} points · ${aggLabel(agg)}</span></div>
-    ${rows.length ? `<div class="grid charts">${chartCards}</div>` : `<div class="card"><div class="empty"><div class="big">No readings in this period</div>Try a longer range, e.g. <button class="btn sm" onclick="setRange('7d')">7 days</button></div></div>`}`;
+  const meta = `${ICON.calendar} ${esc(rangeText(w))} · ${aggLabel(agg)}`;
+  const trendCard = tempFs.length ? `
+  <div class="card chart-card">
+    <div class="card-head"><div><h3>${ICON.chart} Temperature trend</h3><div class="meta">${pair ? 'Inside and outside vessel temperature' : tempFs.map(f => esc(f.name)).join(' · ')} · ${meta} · drag to zoom</div></div>
+      <div class="tools">${CLIENT ? '' : `<button class="btn sm" data-gdl="${tempFs.map(f => f.key).join(',')}" data-glabel="temperature" title="Download temperatures as CSV">${ICON.download} CSV</button>`}</div></div>
+    <div class="legend">${tempFs.map(f => `<span><i style="background:${fcolor(f)}"></i>${esc(f.name)}</span>`).join('')}</div>
+    <div class="chart-box xl"><canvas id="trendChart" role="img" aria-label="Temperature trend"></canvas></div>
+  </div>` : '';
+  const diffCard = pair ? `
+  <div class="card chart-card">
+    <div class="card-head"><div><h3>${ICON.delta} Temperature difference</h3><div class="meta">${esc(inside.name)} − ${esc(outside.name)} · ${meta}</div></div></div>
+    <div class="legend"><span><i style="background:${C_DIFF()}"></i>Inside − outside (°C)</span></div>
+    <div class="chart-box md"><canvas id="diffChart" role="img" aria-label="Temperature difference, inside minus outside"></canvas></div>
+  </div>` : '';
+  const healthHtml = health.length ? `
+  <div class="section-title"><h2>Device health</h2><span class="faint inline-ic">${ICON.clock}Latest reading · ${ago(d.lastTs)}</span></div>
+  <div class="health4">${health.map(f => {
+    const v = valOf(f), b = breach(f, v), k = kindOf(f);
+    return `<div class="card htile ${b ? 'alert' : ''}" style="--c:${KIND_COLOR[k]}" title="${esc(f.name)}${b ? ' — outside limit' : ''}"><span class="ic">${kindIcon(f, v)}</span><div class="tx"><div class="h-val">${fmtVal(v, f)}</div><div class="h-lbl">${esc(f.name)}</div></div></div>`;
+  }).join('')}</div>` : '';
+
+  const html = head + staleBanner + tempTiles
+    + (rows.length ? `<div class="chart-stack">${trendCard}${diffCard}</div>` : `<div class="card"><div class="empty"><div class="big">No readings in this period</div>Try a longer range, e.g. <button class="btn sm" onclick="setRange('7d')">7D</button></div></div>`)
+    + healthHtml;
 
   return {
     html,
     after() {
       wireHead();
-      $$('canvas[data-spark]').forEach(cv => {
-        const f = d.fields.find(x => x.key === cv.dataset.spark);
-        const pts = seriesOf(rows, f.key);
-        if (pts.length) lineChart(cv, { series: [{ label: f.name, color: palette(f.ci), data: pts }], unit: f.unit, dec: f.dec, compact: true, spanH });
+      if ($('#trendChart')) lineChart($('#trendChart'), {
+        series: tempFs.map(f => ({ label: f.name, color: fcolor(f), data: seriesOf(rows, f.key) })),
+        unit: '°C', dec: 2, spanH, xmin: w.start, xmax: w.end, thresholds: thresholdLines(inside || tempFs[0]),
       });
-      $$('canvas[data-group]').forEach(cv => {
-        const g = groups[Number(cv.dataset.group)];
-        lineChart(cv, {
-          series: g.map(f => ({ label: f.name, color: palette(f.ci), data: seriesOf(rows, f.key) })),
-          unit: g[0].unit, dec: g[0].dec, spanH, xmin: w.start, xmax: w.end, area: !(g.length === 1 && kindOf(g[0]) !== 'temp'),
-          thresholds: g.length === 1 ? thresholdLines(g[0]) : thresholdLines(heroF && g.includes(heroF) ? heroF : g[0]),
-        });
-      });
+      if ($('#diffChart')) {
+        const dRows = rows.map(r => { const a = num(r[inside.key]), b = num(r[outside.key]); return { t: r.t, dd: a != null && b != null ? a - b : null }; });
+        lineChart($('#diffChart'), { series: [{ label: 'Inside − outside', color: C_DIFF(), data: seriesOf(dRows, 'dd') }], unit: '°C', dec: 2, spanH, xmin: w.start, xmax: w.end, fillTo: 'origin', signed: true });
+      }
       $$('[data-gdl]').forEach(b => b.onclick = () => quickDownload(d.id, b.dataset.gdl.split(','), { ...w, agg }, 'csv', b.dataset.glabel));
     },
   };
@@ -1085,7 +1143,7 @@ function exportView(onlyId, embedded = false) {
       </div></fieldset>
       <fieldset><legend>Fields</legend><div class="checks">
         <div class="mini-actions"><button type="button" data-all="fld">Select all</button><button type="button" data-none="fld">None</button></div>
-        ${allFields.map(f => `<label><input type="checkbox" name="fld" value="${esc(f.name)}" checked> <span class="swatch" style="background:${palette(f.ci)}"></span>${esc(f.name)}</label>`).join('')}
+        ${allFields.map(f => `<label><input type="checkbox" name="fld" value="${esc(f.name)}" checked> <span class="swatch" style="background:${fcolor(f)}"></span>${esc(f.name)}</label>`).join('')}
       </div></fieldset>
       <fieldset><legend>Period</legend>
         <label class="field-row">Range<select id="exRange">
@@ -1358,12 +1416,16 @@ function setRange(k) {
   render();
 }
 window.setRange = setRange;
-$('#rangeSeg').addEventListener('click', e => { const b = e.target.closest('button[data-r]'); if (b) setRange(b.dataset.r); });
-$('#customApply').onclick = () => {
-  const s = new Date($('#customStart').value).getTime(), e = new Date($('#customEnd').value).getTime();
-  if (!(e > s)) return toast('End must be after start');
-  S.custom = { start: s, end: e }; lsSet('vm.custom', S.custom); render();
-};
+// the range bar is drawn inside each page, so listen at the document level
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-range]');
+  if (b) { setRange(b.dataset.range); return; }
+  if (e.target.closest('#customApply')) {
+    const s = new Date($('#customStart').value).getTime(), en = new Date($('#customEnd').value).getTime();
+    if (!(en > s)) return toast('End must be after start');
+    S.custom = { start: s, end: en }; lsSet('vm.custom', S.custom); render();
+  }
+});
 
 let timer;
 async function refreshNow(manual = false) {
@@ -1390,11 +1452,8 @@ $('#themeBtn').onclick = () => {
   render({ soft: true });
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render({ soft: true }));
-const closeMenu = () => { $('#sidebar').classList.remove('open'); $('#scrim').classList.remove('open'); };
-$('#menuBtn').onclick = () => { $('#sidebar').classList.add('open'); $('#scrim').classList.add('open'); };
-$('#scrim').onclick = closeMenu;
-window.addEventListener('hashchange', () => { closeMenu(); S.tablePage = 0; render(); $('#view').focus({ preventScroll: true }); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => { S.tablePage = 0; render(); $('#view').focus({ preventScroll: true }); window.scrollTo(0, 0); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshNow(false); });
 
+$('#themeBtn').innerHTML = isDark() ? ICON.sun : ICON.moon;
 if (hasAccess()) { render(); refreshNow(false); } else showGate();
-if ($('#userBtn')) $('#userBtn').onclick = () => { location.hash = '#/manage'; };

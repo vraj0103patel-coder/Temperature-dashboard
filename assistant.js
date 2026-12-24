@@ -13,8 +13,8 @@ const GROQ_MODELS = [
 ];
 const SUGGESTED = [
   'Give me a CCP compliance summary for all vessels for the last 24 hours.',
-  'Did Temp_Battery_node_1 reach the FSSAI cooking temperature for non-veg food?',
-  'Check hot holding on Temp_Battery_node_2 — was it ever below 65 °C for more than 2 hours?',
+  'Did Temp_Vessel_1 reach the FSSAI cooking temperature for non-veg food?',
+  'Check hot holding on Temp_Vessel_2 — was it ever below 65 °C for more than 2 hours?',
   'Was cooling done within the FSSAI 60 → 21 °C in 2 hours limit?',
   'What are the FSSAI critical limits for cooking, hot holding, cooling and reheating?',
   'Are there any monitoring gaps or probe faults I must record as deviations?',
@@ -45,7 +45,7 @@ const TOOL_DEFS = [
   { name: 'list_devices', description: 'List every monitored device with its status (Online/Delayed/Offline), when it last reported, and the latest value of every field.', parameters: { type: 'object', properties: {} } },
   { name: 'get_field_stats', description: 'Statistics for one field of one device over a period: min (with time), max (with time), average, first, last, change, number of readings.',
     parameters: { type: 'object', properties: {
-      device: { type: 'string', description: 'Device name, e.g. Temp_Battery_node_1' },
+      device: { type: 'string', description: 'Device name, e.g. Temp_Vessel_1' },
       field: { type: 'string', description: 'Field name, e.g. Temp. Inside Vessel, Battery (%)' },
       hours: { type: 'number', description: 'Length of the period in hours, ending at the device\'s latest reading. Default 24.' } },
       required: ['device', 'field'] } },
