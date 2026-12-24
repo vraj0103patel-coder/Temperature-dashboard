@@ -220,7 +220,7 @@ let CHANNELS = [];   // [{ id, name }] — filled from the server
 let rulesLoaded = false;
 
 /* ---------- sign-in (checked by the server; a signed 12-hour token is kept for this tab) ---------- */
-const AUTH_USER = 'vraj';
+const AUTH_USER = 'admin';
 // Which roles may open this page: the admin dashboard needs 'admin'; the client portal accepts 'client' or 'admin'.
 const ROLES_OK = CLIENT ? ['client', 'admin'] : ['admin'];
 function authInfo() { try { const t = JSON.parse(localStorage.getItem('vm.auth') || 'null'); return t && t.exp > Date.now() ? t : null; } catch (e) { return null; } }
@@ -615,8 +615,8 @@ function renderNav(route) {
     <div class="nav-label">Devices (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No devices yet' : 'Loading…'}</div>`}`;
   $('#sidebarFoot').innerHTML = signOutHtml() + `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
-  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">V</span><span class="user-name">vraj</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
-  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as vraj — manage devices' : 'Sign in to manage devices';
+  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">A</span><span class="user-name">admin</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
+  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as admin — manage devices' : 'Sign in to manage devices';
 }
 function renderRangeSeg(route) {
   const show = route.page === 'overview' || route.page === 'device';
@@ -1213,7 +1213,7 @@ function signInView() {
           btn.disabled = false;
           const er = $('#siErr'); er.hidden = false; er.textContent = err.status === 401 ? 'Incorrect username or password.' : 'Could not sign in: ' + err.message; $('#siPass').select(); return;
         }
-        toast('Signed in as vraj');
+        toast('Signed in as admin');
         await render();
         if (S.pendingAdd) { S.pendingAdd = false; openAddDevice(); }
       };
@@ -1236,7 +1236,7 @@ function manageView() {
   <div class="page-head">
     <div><h1>Manage devices</h1><div class="sub">Add or remove the devices shown on the dashboard</div></div>
     <div class="actions">
-      <span class="signed-as"><span class="avatar sm">V</span>Signed in as <b>vraj</b></span>
+      <span class="signed-as"><span class="avatar sm">A</span>Signed in as <b>admin</b></span>
       <button class="btn ghost" id="signOut">${ICON.logout} Sign out</button>
       <button class="btn primary" id="addDev">${ICON.plus} Add device</button>
     </div>

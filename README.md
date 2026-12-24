@@ -41,7 +41,7 @@ https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
 - `config.js` holds only the API address. Manage devices on the **Manage devices** page; changes are shared by everyone.
 
 ## Sign-in
-The admin dashboard (`index.html`) requires signing in as `vraj`. The check runs on the server. The client portal needs no sign-in.
+The admin dashboard (`index.html`) requires signing in as `admin`. The check runs on the server. The client portal needs no sign-in.
 To change the password, update `admin_password_sha256` in `server_secrets` (SHA-256 of the new password).
 
 ## Design
