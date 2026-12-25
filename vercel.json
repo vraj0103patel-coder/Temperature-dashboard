@@ -1,0 +1,10 @@
+{
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "kitchen-monitoring.vercel.app" }],
+      "destination": "https://iotbasedsmartkitchenmonitoring.vercel.app/:path*",
+      "permanent": true
+    }
+  ]
+}
