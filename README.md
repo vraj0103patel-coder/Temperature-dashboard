@@ -1,8 +1,8 @@
 # IoT based Smart Kitchen Monitoring
 
-A free, live dashboard for a kitchen's IoT sensors: **cooking-vessel temperatures** and **LPG gas cylinders**. A **Temperature | Gas** switch at the top of the sidebar moves between the two sections, on both the admin dashboard and the client portal. There are no subscriptions or locked features.
+A free, live dashboard (hosted on Vercel) for a kitchen's IoT sensors: **cooking-vessel temperatures** and **LPG gas cylinders**. A **Temperature | Gas** switch at the top of the sidebar moves between the two sections, on both the admin dashboard and the client portal. There are no subscriptions or locked features.
 
-**Live site:** https://vraj0103patel-coder.github.io/Temperature-dashboard/
+**Live site:** https://iotbasedsmartkitchenmonitoring.vercel.app/
 
 ## Pages
 - **Overview:** a live clock, a fleet status summary, a card for each device (temperature gauges, battery, signal, gateway CPU and a trend chart), a device comparison chart and a device list.
@@ -28,7 +28,7 @@ Each cylinder stands on a weighing platform that sends its gross weight every 20
 
 ## Client portal
 `client.html` is a separate, read-only page for clients:
-https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
+https://iotbasedsmartkitchenmonitoring.vercel.app/client.html
 
 - Has the same overview as the main dashboard (gauges, device cards, comparison chart, device list), plus each device's dashboard and data table.
 - Opens **without sign-in** (anyone with the link can view it).
