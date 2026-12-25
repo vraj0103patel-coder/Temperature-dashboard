@@ -1,4 +1,4 @@
-/* Kitchen Monitoring dashboard
+/* IoT based Smart Kitchen Monitoring dashboard (temperature + LPG gas)
  * Reads sensor data in the browser using the devices listed in config.js.
  * Field names are shown exactly as configured on the data source; device names can be overridden in config.js.
  */
@@ -239,7 +239,7 @@ function showGate(msg) {
   g.innerHTML = `
   <form class="card signin gate-card" id="gateForm" autocomplete="on">
     <img src="logo.svg" alt="" width="64" height="64" class="signin-logo">
-    <h1>Kitchen Monitoring</h1>
+    <h1>Smart Kitchen Monitoring</h1>
     <p class="muted">${CLIENT ? 'Sign in to view your kitchen temperature records.' : 'Admin sign-in'}</p>
     <label class="field-row">Username<span class="input-ic">${ICON.user}<input type="text" id="gUser" autocomplete="username" required></span></label>
     <label class="field-row">Password<span class="input-ic pw">${ICON.lock}<input type="password" id="gPass" autocomplete="current-password" required><button type="button" class="pw-eye" aria-label="Show password">${ICON.eye}</button></span></label>
@@ -598,7 +598,14 @@ async function quickDownload(id, fieldKeys, w, fmtType = 'csv', label = '') {
 
 /* ================= shell ================= */
 function renderNav(route) {
-  if (CLIENT) return renderClientNav(route);
+  if (route.page.startsWith('gas')) gasNav(route);
+  else if (CLIENT) renderClientNav(route);
+  else renderTempNav(route);
+  if (CLIENT) return;
+  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">A</span><span class="user-name">admin</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
+  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as admin — manage devices' : 'Sign in to manage devices';
+}
+function renderTempNav(route) {
   const alerts = activeAlerts();
   const crit = alerts.filter(a => a.sev === 'crit').length;
   const devLinks = S.devices.map(d => {
@@ -606,7 +613,7 @@ function renderNav(route) {
     const active = route.page === 'device' && route.id === d.id;
     return `<a href="#/device/${d.id}" class="${active ? 'active' : ''}" title="${esc(d.name)} — ${st.label}"><span class="dot ${st.k}"></span><span class="grow">${esc(d.name)}</span></a>`;
   }).join('');
-  $('#nav').innerHTML = `
+  $('#nav').innerHTML = moduleSwitch(route) + `
     <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
     <a href="#/assistant" class="${route.page === 'assistant' ? 'active' : ''}">${AI_ICON.spark}<span class="grow">Assistant</span><span class="nav-new">AI</span></a>
     <a href="#/alerts" class="${route.page === 'alerts' ? 'active' : ''}">${ICON.bell}<span class="grow">Alerts</span>${alerts.length ? `<span class="badge ${crit ? '' : 'warn'}">${alerts.length}</span>` : ''}</a>
@@ -615,11 +622,9 @@ function renderNav(route) {
     <div class="nav-label">Devices (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No devices yet' : 'Loading…'}</div>`}`;
   $('#sidebarFoot').innerHTML = signOutHtml() + `<span>${ICON.clock}</span><span>Auto-refresh every 30 s${S.lastCheck ? `<br><small>Checked ${new Date(S.lastCheck).toLocaleTimeString()}</small>` : ''}</span>`;
-  if ($('#userBtn')) $('#userBtn').innerHTML = isAuthed() ? `<span class="avatar">A</span><span class="user-name">admin</span>` : `${ICON.user}<span class="user-name">Sign in</span>`;
-  if ($('#userBtn')) $('#userBtn').title = isAuthed() ? 'Signed in as admin — manage devices' : 'Sign in to manage devices';
 }
 function renderRangeSeg(route) {
-  const show = route.page === 'overview' || route.page === 'device';
+  const show = ['overview', 'device', 'gas', 'gascyl'].includes(route.page);
   $('#rangeSeg').parentElement.style.display = show ? '' : 'none';
   $('#rangeSeg').innerHTML = RANGES.map(r => `<button data-r="${r.k}" aria-pressed="${S.range === r.k}">${r.label}</button>`).join('');
   $('#customRange').hidden = !(show && S.range === 'custom');
@@ -636,6 +641,11 @@ function crumbs(parts) {
 /* ================= routing ================= */
 function parseRoute() {
   const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (p[0] === 'gas') {
+    if (p[1] === 'c' && p[2]) return { page: 'gascyl', id: decodeURIComponent(p[2]) };
+    if (p[1] === 'manage' && !CLIENT) return { page: 'gasmanage' };
+    return { page: 'gas' };
+  }
   if (p[0] === 'device' && p[1]) return { page: 'device', id: p[1], tab: p[2] || 'dashboard' };
   if (CLIENT) return { page: 'overview' };
   if (['alerts', 'export', 'manage', 'assistant'].includes(p[0])) return { page: p[0] };
@@ -648,13 +658,22 @@ async function render({ soft = false } = {}) {
   renderNav(route); renderRangeSeg(route);
   const view = $('#view');
   const scroll = window.scrollY;
-  if (!S.loaded) {
+  const gas = route.page.startsWith('gas');
+  if (gas && !G.loaded) {
+    view.innerHTML = gasNotReady();
+    if (!G.error) gasRefresh().then(() => { if (seq === renderSeq) render({ soft: true }); });
+    return;
+  }
+  if (!gas && !S.loaded) {
     view.innerHTML = S.loadError ? errorBlock(S.loadError) : skeleton();
     return;
   }
   try {
     let html;
-    if (route.page === 'device') html = await deviceView(route, seq);
+    if (route.page === 'gas') html = await gasOverviewView(seq);
+    else if (route.page === 'gascyl') html = await gasCylView(route, seq);
+    else if (route.page === 'gasmanage') html = gasManageView();
+    else if (route.page === 'device') html = await deviceView(route, seq);
     else if (route.page === 'alerts') html = alertsView();
     else if (route.page === 'export') html = exportView();
     else if (route.page === 'manage') html = manageView();
@@ -754,7 +773,7 @@ async function overviewView(seq) {
   <section class="hero">
     <div>
       <div class="eyebrow">${CLIENT ? 'Live temperature monitoring' : 'Overview'}</div>
-      <h1>Kitchen Monitoring</h1>
+      <h1>Smart Kitchen Monitoring</h1>
       <div class="sub"><span class="inline-ic">${ICON.pot}${devs.length} devices</span><span class="inline-ic">${ICON.calendar}${esc(rangeText(w))}</span></div>
       ${CLIENT ? '' : `<div class="hero-actions"><a class="btn primary" href="#/export">${ICON.download} Export data</a><a class="btn" href="#/alerts">${ICON.bell} Alerts${alerts.length ? ` (${alerts.length})` : ''}</a><a class="btn ghost" href="client.html" target="_blank" rel="noopener" title="Open the read-only client portal">${ICON.ext} Client view</a></div>`}
     </div>
@@ -1270,9 +1289,10 @@ function openModal(inner) {
   back.className = 'modal-back';
   back.innerHTML = inner;
   document.body.appendChild(back);
-  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); };
+  const close = () => { back.remove(); document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close); };
   const onKey = e => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
+  window.addEventListener('hashchange', close); // a dialog belongs to the page it was opened on
   back.addEventListener('mousedown', e => { if (e.target === back) close(); });
   $$('[data-close]', back).forEach(b => b.onclick = close);
   return { el: back, close };
@@ -1360,9 +1380,12 @@ async function refreshNow(manual = false) {
   if (!hasAccess()) { showGate(); return; }
   clearTimeout(timer);
   const btn = $('#refreshBtn'); btn.classList.add('spin');
-  if (manual) S.cache.clear();
-  const firstLoad = !S.loaded;
-  try { await loadDevices(); } catch (e) { if (!S.loaded) S.loadError = e.message; else toast('Refresh failed: ' + e.message); }
+  if (manual) { S.cache.clear(); G.hist = null; G.error = null; }
+  const onGas = parseRoute().page.startsWith('gas');
+  const firstLoad = onGas ? !G.loaded : !S.loaded;
+  const temp = loadDevices().catch(e => { if (!S.loaded) S.loadError = e.message; else if (!onGas) toast('Refresh failed: ' + e.message); });
+  // gas readings are only fetched while a gas page is open
+  await Promise.all([temp, onGas ? gasRefresh() : null]);
   btn.classList.remove('spin');
   const busy = document.activeElement && $('#view').contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   const page = parseRoute().page;

@@ -2,6 +2,8 @@
 // Open:    POST /api/login              {username,password} -> {token, exp, role}
 //          GET  /api/devices            device list (no keys) + latest readings   (client portal, no sign-in)
 //          GET  /api/feeds?channel=…    readings proxy, JSON only (read key added server-side)
+//          GET  /api/gas/devices        LPG cylinders (no keys) + gas alert levels
+//          POST /api/gas/feeds          {batch:[{device_id, ...query}]} LPG readings proxy (read keys added server-side)
 // Signed in (header x-admin-token):
 //          GET  /api/feeds?format=csv   raw CSV export
 //          GET  /api/settings/alert_rules
@@ -10,7 +12,10 @@
 //          POST   /api/devices          {channel_id, name, read_key}
 //          DELETE /api/devices/:channel_id
 //          POST   /api/devices/test     {channel_id, read_key}
-//          PUT    /api/settings/alert_rules
+//          PUT    /api/settings/alert_rules | /api/settings/gas_settings
+//          POST   /api/gas/devices      {channel_id, read_key, name, location, type}
+//          PUT    /api/gas/devices/:id  cylinder setup (name, location, size, tare, price, size override)
+//          DELETE /api/gas/devices/:id
 //          POST   /api/chat             Groq chat-completions proxy (needs GROQ_API_KEY)
 import postgres from "npm:postgres@3.4.4";
 
@@ -84,6 +89,40 @@ const PARAMS: Record<string, RegExp> = {
   timezone: /^[A-Za-z_\/+\-]{1,40}$/, average: AGG, median: AGG, sum: AGG, timescale: AGG, round: /^\d$/,
 };
 
+/* ---------- LPG cylinders ---------- */
+const GAS_PRESETS: Record<string, { capacity: number; tare: number; price: number }> = {
+  commercial21: { capacity: 21, tare: 19.35, price: 3117 }, commercial19: { capacity: 19, tare: 19.35, price: 2820 },
+  domestic14: { capacity: 14.2, tare: 17.6, price: 942 }, domestic5: { capacity: 5, tare: 6.5, price: 500 }, custom: { capacity: 14.2, tare: 15.3, price: 942 },
+};
+const GAS_ID = /^[\w-]{1,64}$/;
+const MAX_BATCH = 30;
+// light per-visitor limit, counted in reads (a cold load of 5 cylinders with 30 days of history is ~200 reads)
+const hits = new Map<string, { n: number; t: number }>();
+function limited(ip: string, n: number) {
+  const now = Date.now(); const h = hits.get(ip);
+  if (!h || now - h.t > 60_000) { hits.set(ip, { n, t: now }); return n > 3000; }
+  h.n += n; if (hits.size > 5000) hits.clear();
+  return h.n > 3000;
+}
+async function gasFeed(channel: string, key: string, q: Record<string, unknown>) {
+  const up = new URLSearchParams();
+  for (const [k, re] of Object.entries(PARAMS)) {
+    const v = q[k]; if (v == null || v === "") continue;
+    if (!re.test(String(v))) return { status: 400, error: `Invalid ${k}` };
+    up.set(k, String(v));
+  }
+  if (key) up.set("api_key", key);
+  try {
+    const r = await fetch(`${TS}/channels/${channel}/feeds.json?${up}`);
+    if (!r.ok) return { status: 502, error: `Data server returned HTTP ${r.status}` };
+    const j = await r.json();
+    if (j === -1 || !j?.channel) return { status: 502, error: "Device data not accessible" };
+    delete j.channel.api_keys;
+    return { status: 200, data: j };
+  } catch { return { status: 502, error: "Data server unreachable" }; }
+}
+const num = (v: unknown) => (v === null || v === undefined || v === "" || !isFinite(Number(v)) ? null : Number(v));
+
 /* ---------- routes ---------- */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -105,7 +144,8 @@ Deno.serve(async (req) => {
 
     // ---- read-only vessel data is open (the client portal has no login); everything else needs a sign-in ----
     const auth = await checkToken(req);
-    const openRead = m === "GET" && (path === "/devices" || (path === "/feeds" && url.searchParams.get("format") !== "csv"));
+    const openRead = (m === "GET" && (path === "/devices" || path === "/gas/devices" || (path === "/feeds" && url.searchParams.get("format") !== "csv")))
+      || (m === "POST" && path === "/gas/feeds");
     if (!auth && !openRead) return json({ error: "Sign-in required" }, 401);
     if (m === "GET" && path === "/me" && auth) return json({ user: auth.user, role: auth.role, groq: auth.role === "admin" && !!Deno.env.get("GROQ_API_KEY") });
 
@@ -135,6 +175,32 @@ Deno.serve(async (req) => {
       if (d.read_key) up.set("api_key", d.read_key);
       const r = await fetch(`${TS}/channels/${ch}/feeds.${fmt}?${up}`);
       return new Response(await r.text(), { status: r.status, headers: { ...CORS, "Content-Type": fmt === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    if (m === "GET" && path === "/gas/devices") {
+      const rows = await sql`select id, sort_order, name, location, channel_id, type, capacity, tare, price, size_override, size_set_at
+                             from public.gas_devices order by sort_order, id`;
+      const [st] = await sql`select value from public.settings where key = 'gas_settings'`;
+      return json({ devices: rows, thresholds: st?.value ?? null }, 200, { "Cache-Control": "no-store" });
+    }
+    if (m === "POST" && path === "/gas/feeds") {
+      const b = await req.json().catch(() => null);
+      const items = Array.isArray(b?.batch) ? b.batch : null;
+      if (!items || !items.length || items.length > MAX_BATCH || items.some((it: unknown) => !it || typeof it !== "object")) return json({ error: "Bad batch" }, 400);
+      const ids = items.map((it: Record<string, unknown>) => String(it.device_id ?? ""));
+      if (ids.some((id: string) => !GAS_ID.test(id))) return json({ error: "Bad device" }, 400);
+      const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
+      if (limited(ip, items.length)) return json({ error: "Too many requests" }, 429, { "retry-after": "60" });
+      const devs = await sql`select id, channel_id, read_key from public.gas_devices where id = any(${sql.array([...new Set(ids)])})`;
+      const byId = new Map(devs.map((d) => [d.id as string, d]));
+      const out: unknown[] = new Array(items.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(8, items.length) }, async () => {
+        while (next < items.length) {
+          const i = next++; const d = byId.get(ids[i]);
+          out[i] = d ? await gasFeed(d.channel_id, d.read_key, items[i]) : { status: 404, error: "Unknown device" };
+        }
+      }));
+      return json({ results: out }, 200, { "Cache-Control": "no-store" });
     }
     if (m === "GET" && path === "/settings/alert_rules") {
       const [row] = await sql`select value from public.settings where key = 'alert_rules'`;
@@ -169,12 +235,62 @@ Deno.serve(async (req) => {
       const r = await sql`delete from public.devices where channel_id = ${del[1]}`;
       return json({ ok: true, deleted: r.count });
     }
-    if (m === "PUT" && path === "/settings/alert_rules") {
-      const b = await req.json().catch(() => null);
-      if (!b || typeof b !== "object" || JSON.stringify(b).length > 20000) return json({ error: "Invalid rules" }, 400);
-      await sql`insert into public.settings (key, value, updated_at) values ('alert_rules', ${sql.json(b)}, now())
+    const setKey = path.match(/^\/settings\/(alert_rules|gas_settings)$/);
+    if (m === "PUT" && setKey) {
+      let b = await req.json().catch(() => null);
+      if (!b || typeof b !== "object" || JSON.stringify(b).length > 20000) return json({ error: "Invalid settings" }, 400);
+      if (setKey[1] === "gas_settings") {
+        const low = num(b.low), crit = num(b.critical);
+        if (low == null || crit == null || !(crit >= 1 && low > crit && low <= 90)) return json({ error: "Low must be above critical (1–90 %)" }, 400);
+        b = { low, critical: crit };
+      }
+      await sql`insert into public.settings (key, value, updated_at) values (${setKey[1]}, ${sql.json(b)}, now())
                 on conflict (key) do update set value = excluded.value, updated_at = now()`;
       return json({ ok: true });
+    }
+    if (m === "POST" && path === "/gas/devices") {
+      const b = await req.json().catch(() => ({}));
+      const ch = String(b.channel_id || "").trim(), key = String(b.read_key || "").trim();
+      if (!/^\d{1,10}$/.test(ch)) return json({ error: "Enter a numeric device ID" }, 400);
+      const type = GAS_PRESETS[b.type] ? b.type : "commercial21";
+      const t = await gasFeed(ch, key, { results: "1" });
+      if (t.status !== 200) return json({ error: "Device not found, or the read key is wrong" }, 400);
+      const p = GAS_PRESETS[type];
+      const name = String(b.name || "").trim().slice(0, 60) || `Cylinder ${ch}`;
+      try {
+        await sql`insert into public.gas_devices (id, sort_order, name, location, channel_id, read_key, type, capacity, tare, price)
+                  values (${"dev-" + ch}, coalesce((select max(sort_order) from public.gas_devices), 0) + 1, ${name},
+                          ${String(b.location || "").trim().slice(0, 60)}, ${ch}, ${key}, ${type}, ${p.capacity}, ${p.tare}, ${p.price})`;
+      } catch (e) {
+        return json({ error: (e as { code?: string }).code === "23505" ? "This device is already on the dashboard" : "Could not save the cylinder" }, 400);
+      }
+      return json({ ok: true, name });
+    }
+    const gasOne = path.match(/^\/gas\/devices\/([\w-]{1,64})$/);
+    if (m === "PUT" && gasOne) {
+      const b = await req.json().catch(() => ({}));
+      const [cur] = await sql`select * from public.gas_devices where id = ${gasOne[1]}`;
+      if (!cur) return json({ error: "Unknown cylinder" }, 404);
+      const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
+      const v = {
+        name: has("name") ? (String(b.name || "").trim().slice(0, 60) || cur.name) : cur.name,
+        location: has("location") ? String(b.location || "").trim().slice(0, 60) : cur.location,
+        type: has("type") && GAS_PRESETS[b.type] ? b.type : cur.type,
+        capacity: has("capacity") ? num(b.capacity) : num(cur.capacity),
+        tare: has("tare") ? num(b.tare) : num(cur.tare),
+        price: has("price") ? num(b.price) : num(cur.price),
+        size_override: has("size_override") ? (b.size_override && GAS_PRESETS[b.size_override] ? b.size_override : null) : cur.size_override,
+        size_set_at: has("size_set_at") ? (b.size_set_at && !isNaN(Date.parse(b.size_set_at)) ? new Date(b.size_set_at) : null) : cur.size_set_at,
+      };
+      if (!(v.capacity! > 0 && v.capacity! <= 100) || !(v.tare! >= 0 && v.tare! <= 100) || !(v.price! >= 0 && v.price! <= 100000)) return json({ error: "Check capacity, tare and price" }, 400);
+      await sql`update public.gas_devices set name = ${v.name}, location = ${v.location}, type = ${v.type}, capacity = ${v.capacity},
+                tare = ${v.tare}, price = ${v.price}, size_override = ${v.size_override}, size_set_at = ${v.size_set_at}, updated_at = now()
+                where id = ${gasOne[1]}`;
+      return json({ ok: true });
+    }
+    if (m === "DELETE" && gasOne) {
+      const r = await sql`delete from public.gas_devices where id = ${gasOne[1]}`;
+      return json({ ok: true, deleted: r.count });
     }
     if (m === "POST" && path === "/chat") {
       const groq = Deno.env.get("GROQ_API_KEY");

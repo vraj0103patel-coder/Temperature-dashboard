@@ -1,6 +1,6 @@
-# Kitchen Monitoring
+# IoT based Smart Kitchen Monitoring
 
-A free, live dashboard for kitchen-vessel temperature sensors, hosted on GitHub Pages. There are no subscriptions or locked features.
+A free, live dashboard for a kitchen's IoT sensors: **cooking-vessel temperatures** and **LPG gas cylinders**. A **Temperature | Gas** switch at the top of the sidebar moves between the two sections, on both the admin dashboard and the client portal. There are no subscriptions or locked features.
 
 **Live site:** https://vraj0103patel-coder.github.io/Temperature-dashboard/
 
@@ -18,12 +18,21 @@ A free, live dashboard for kitchen-vessel temperature sensors, hosted on GitHub 
   - You enter your Groq API key once on the Assistant page. It is stored **in that browser only** and is never part of the website or this repo.
   - Get a free key at https://console.groq.com/keys.
 
+## Gas section (LPG cylinders)
+Each cylinder stands on a weighing platform that sends its gross weight every 20–30 s. The gas section was merged in from the separate LPG Monitoring app; its analysis code ([`gasdata.js`](gasdata.js)) is unchanged, and the views are in [`gas.js`](gas.js).
+- **Gas overview** (`#/gas`): alerts (almost empty, running low, offline, fast weight drop, cylinder placed), totals (gas left, runs out first, used today, monthly cost), a card per cylinder with a fill graphic, insights, activity (refills, swaps, drops), gas-left-over-time chart with CSV, daily usage (kg or ₹, 7 or 30 days), usage by hour of day, and a cylinder list.
+- **Cylinder page** (`#/gas/c/<id>`): the same for one cylinder, plus platform details and a cylinder-size picker (Auto / 21 kg / 19 kg / 14.2 kg).
+- **Manage cylinders** (`#/gas/manage`, sign-in required): add or delete platforms, set name, location, size, tare and refill price, and the Low / Almost-empty alert levels.
+- How it works: gas left = platform weight − tare (median of recent readings). Usage comes from hourly medians, with refills and cylinder moves left out. Days left weights the last 7 days at 80%. The size of a newly placed cylinder is recognised from its full weight. Past days are cached in the browser.
+- The client portal shows the gas overview and cylinder pages without costs, setup or downloads.
+
 ## Client portal
 `client.html` is a separate, read-only page for clients:
 https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
 
 - Has the same overview as the main dashboard (gauges, device cards, comparison chart, device list), plus each device's dashboard and data table.
 - Opens **without sign-in** (anyone with the link can view it).
+- Has the **Temperature | Gas** switch; the gas section shows cylinder levels, usage and safety steps.
 - Has **no** AI Assistant, alerts or alert highlighting, Manage devices, add or delete device, data export or downloads.
 - Probe-fault readings (exactly 0.00 °C while the other probe reads normally) are shown as "Reading unavailable" instead of a false temperature.
 - It runs on the same code as the main dashboard (`window.VM_MODE = 'client'`), designed from the Stitch "Client Overview" screen (`research/stitch/client-preview.png`).
@@ -31,13 +40,14 @@ https://vraj0103patel-coder.github.io/Temperature-dashboard/client.html
 ## Backend: Supabase
 - **Database** (project `gplxueoolixxatyuuuac`):
   - `devices`: device ID, display name, read key and sort order.
-  - `settings`: alert rules.
+  - `gas_devices`: weighing platforms: device ID, read key, name, location, size, tare, refill price and the admin-set cylinder size.
+  - `settings`: alert rules and gas alert levels (`gas_settings`).
   - `server_secrets`: admin username, password hash and token-signing key.
   - Row Level Security is on, with no public access.
 - **Edge Function `api`** ([supabase/functions/api/index.ts](supabase/functions/api/index.ts)) is the only way in:
-  - **Public (read-only, used by the client portal):** device list and readings. Sensor read keys are added on the server and never reach the browser.
+  - **Public (read-only, used by the client portal):** device list and readings; gas platform list (`GET /gas/devices`) and batched readings (`POST /gas/feeds`). Sensor read keys are added on the server and never reach the browser.
   - **Sign-in:** `POST /login` checks the password hash on the server and returns a signed 12-hour token.
-  - **Admin (token required):** CSV export, alert rules, add, test or delete devices, AI chat proxy. The chat proxy uses the `GROQ_API_KEY` function secret if one is set; otherwise the Assistant uses a key saved in the browser.
+  - **Admin (token required):** CSV export, alert rules, add, test or delete devices, add, edit or delete gas platforms, gas alert levels, AI chat proxy. The chat proxy uses the `GROQ_API_KEY` function secret if one is set; otherwise the Assistant uses a key saved in the browser.
 - `config.js` holds only the API address. Manage devices on the **Manage devices** page; changes are shared by everyone.
 
 ## Sign-in

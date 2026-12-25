@@ -15,7 +15,7 @@ function renderClientNav(route) {
     const active = route.page === 'device' && route.id === d.id;
     return `<a href="#/device/${d.id}" class="${active ? 'active' : ''}" title="${esc(d.name)} — updated ${ago(d.lastTs)}"><span class="dot neutral"></span><span class="grow">${esc(d.name)}</span></a>`;
   }).join('');
-  $('#nav').innerHTML = `
+  $('#nav').innerHTML = moduleSwitch(route) + `
     <a href="#/" class="${route.page === 'overview' ? 'active' : ''}">${ICON.grid}<span class="grow">Overview</span></a>
     <div class="nav-label">Vessels (${S.devices.length})</div>
     ${devLinks || `<div class="faint" style="padding:6px 12px;font-size:12.5px">${S.loaded ? 'No vessels' : 'Loading…'}</div>`}`;
@@ -69,7 +69,7 @@ async function clientOverviewView(seq) {
   <section class="hero">
     <div>
       <div class="eyebrow"><span class="dot live" style="display:inline-block;margin-right:8px;vertical-align:middle"></span>Live temperature monitoring</div>
-      <h1>Kitchen Monitoring</h1>
+      <h1>Smart Kitchen Monitoring</h1>
       <p class="c-hero-text">Continuous temperature records of food preparation vessels, supporting FSSAI &amp; HACCP critical control point monitoring.</p>
       <div class="sub"><span class="inline-ic">${ICON.calendar}${esc(rangeText(w))}</span></div>
     </div>

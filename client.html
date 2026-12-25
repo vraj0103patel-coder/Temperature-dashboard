@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kitchen Monitoring · Client portal</title>
-<meta name="description" content="Live temperature monitoring of kitchen food-preparation vessels.">
+<title>IoT based Smart Kitchen Monitoring · Client portal</title>
+<meta name="description" content="Live temperature and LPG gas monitoring for kitchens: cooking-vessel temperatures and gas cylinder levels.">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,7 +23,7 @@
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="#/">
       <img class="logo" src="logo.svg" alt="" width="40" height="40">
-      <span class="wordmark"><strong>Kitchen</strong><span>Monitoring</span></span>
+      <span class="wordmark"><strong>Smart Kitchen</strong><span>IoT Monitoring</span></span>
     </a>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot" id="sidebarFoot">Updates every 30 s</div>
@@ -61,6 +61,8 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="config.js"></script>
 <script src="client.js"></script>
+<script src="gasdata.js"></script>
+<script src="gas.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
